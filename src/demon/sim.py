@@ -256,7 +256,7 @@ def stats_distance(sim: np.ndarray, real: np.ndarray) -> float:
     return float(np.sum(((mu_s - mu_r) / se) ** 2))
 
 
-def fit_population(real: np.ndarray, bank: RoundBank, iters=8, samples=24, rounds_per_eval=40, elite=6,
+def fit_population(real: np.ndarray, bank: RoundBank, iters=8, samples=24, rounds_per_eval=80, elite=6,
                    seed=0, progress=None) -> tuple[Population, float]:
     """Fit population parameters to logged order-flow statistics with the cross-entropy method.
 

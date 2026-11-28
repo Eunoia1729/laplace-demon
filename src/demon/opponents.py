@@ -174,10 +174,14 @@ class MomentumTrader(Agent):
 @dataclass
 class Population:
     """How many of each outside trader take part in a round (Poisson around these means),
-    plus the house traders, who are always there until players displace them."""
+    plus the house traders, who are always there until players displace them. Snipers are
+    informed traders who only act once nearly sure, and then buy in bursts."""
 
     informed: float = 3.0
     informed_proto: InformedTrader = field(default_factory=InformedTrader)
+    sniper: float = 2.0
+    sniper_proto: InformedTrader = field(default_factory=lambda: InformedTrader(
+        name="sniper", edge=0.0, min_confidence=0.9, belief_noise=0.3, latency=2, burst=5))
     noise: float = 4.0
     noise_proto: NoiseTrader = field(default_factory=NoiseTrader)
     momentum: float = 1.0
@@ -186,8 +190,8 @@ class Population:
 
     def sample(self, rng: np.random.Generator) -> list[Agent]:
         agents: list[Agent] = [HouseTrader(i) for i in range(HouseTrader.COUNT)] if self.house else []
-        for mean, proto in ((self.informed, self.informed_proto), (self.noise, self.noise_proto),
-                            (self.momentum, self.momentum_proto)):
+        for mean, proto in ((self.informed, self.informed_proto), (self.sniper, self.sniper_proto),
+                            (self.noise, self.noise_proto), (self.momentum, self.momentum_proto)):
             for i in range(rng.poisson(mean)):
                 agents.append(replace(proto, name=f"{proto.name}{i}"))
         return agents
@@ -198,14 +202,18 @@ class Population:
         "informed_edge": (0.0, 0.3),
         "informed_noise": (0.0, 2.0),
         "informed_latency": (0, 20),
+        "sniper": (0.0, 10.0),
+        "sniper_confidence": (0.7, 0.995),
+        "sniper_burst": (1, 10),
         "noise": (0.0, 20.0),
         "noise_follow": (0.3, 1.0),
         "momentum": (0.0, 8.0),
     }
 
     def vector(self) -> np.ndarray:
-        return np.array([self.informed, self.informed_proto.edge, self.informed_proto.belief_noise,
-                         self.informed_proto.latency, self.noise, self.noise_proto.follow, self.momentum])
+        i, s = self.informed_proto, self.sniper_proto
+        return np.array([self.informed, i.edge, i.belief_noise, i.latency, self.sniper, s.min_confidence,
+                         s.burst, self.noise, self.noise_proto.follow, self.momentum], dtype=float)
 
     @classmethod
     def from_vector(cls, v) -> "Population":
@@ -213,10 +221,19 @@ class Population:
         return cls(
             informed=v[0],
             informed_proto=InformedTrader(edge=v[1], belief_noise=v[2], latency=int(round(v[3]))),
-            noise=v[4],
-            noise_proto=NoiseTrader(follow=v[5]),
-            momentum=v[6],
+            sniper=v[4],
+            sniper_proto=InformedTrader(name="sniper", edge=0.0, min_confidence=v[5], belief_noise=0.3,
+                                        latency=2, burst=int(round(v[6]))),
+            noise=v[7],
+            noise_proto=NoiseTrader(follow=v[8]),
+            momentum=v[9],
         )
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Population":
+        base = dict(zip(cls.SPACE, cls().vector()))
+        base.update(d)
+        return cls.from_vector([base[k] for k in cls.SPACE])
 
     def describe(self) -> dict:
         return dict(zip(self.SPACE, np.round(self.vector(), 3).tolist()))

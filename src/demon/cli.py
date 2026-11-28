@@ -118,7 +118,7 @@ def cmd_eval(a):
     from demon.sim import RoundBank, evaluate
 
     bank = RoundBank.load(a.bank)
-    pop = Population.from_vector(list(json.loads(Path(a.population).read_text()).values())) if a.population else Population()
+    pop = Population.from_dict(json.loads(Path(a.population).read_text())) if a.population else Population()
     hero = lambda: InformedTrader(edge=a.edge, belief_noise=0.0, latency=a.latency, burst=a.burst)  # noqa: E731
     print(json.dumps(evaluate(hero, bank, pop, n=a.n, seed=a.seed, budget=a.budget), indent=2))
 

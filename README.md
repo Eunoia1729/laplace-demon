@@ -18,7 +18,7 @@ simulated market to test strategies against, before any of them touches the live
 | Rounds | `demon.rounds` | Assembles raw events into rounds: full path, every quote, net order flow, outcome, top-10 leaderboard before/after |
 | Physics twin | `demon.physics` | Vectorised NumPy engine matching the server's integrator. Monte Carlo `p_left` over the hidden nudges, from an exact state or from rounded stream positions |
 | Market twin | `demon.market` | The LMSR market maker (b = 7, cent rounding, caps), plus inverting quotes back to the net share count |
-| Opponent twin | `demon.opponents` | House traders (the server's counterparty rules) and stream-reading bots, noise humans and momentum traders as parametric archetypes. Fits the population to logged flow with the cross-entropy method |
+| Opponent twin | `demon.opponents` | House traders (the server's counterparty rules) and parametric archetypes: informed stream-readers, high-confidence snipers, noise humans and momentum traders. Fits the population to logged flow with the cross-entropy method |
 | Simulator | `demon.sim` | Round bank (pre-computed drops with belief curves), frame-accurate market simulation (latency, stream look-ahead, 10 buys/s limit, close 12 frames before the last row), backtesting, and a gym-style `BounceEnv` for RL |
 
 ## Quick start
@@ -47,7 +47,7 @@ Checked against the live stream (see `tests/`):
 - **Physics:** free fall reproduces the streamed path to the 0.1 px rounding until first contact. One-frame-ahead predictions from estimated states have a median error of 0.04 px, which is the rounding noise.
 - **Market:** every logged quote is explained exactly by LMSR with b = 7.
 - **Close rule:** betting closes 12 frames before the ball first crosses y = 516, on every logged round.
-- **Opponents:** approximate. The public stream carries only aggregate quotes, so individual trades and their accounts are not observable. Fitting recovers the overall shape of flow (how much and how informed, by phase of the drop), but the parameters are not uniquely identified (see `docs/research-log.md`).
+- **Opponents:** approximate. The public stream carries only aggregate quotes, so individual trades and their accounts are not observable. Fitted to 810 real rounds, the simulated order flow matches the real flow in each quarter of the betting window to within ~1–2 standard errors, and the best simple strategy earns about what the real top bots do. Parameters are not uniquely identified (see `docs/research-log.md`).
 
 ## Data you can and can't get
 
