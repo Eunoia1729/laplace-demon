@@ -29,6 +29,7 @@ FINAL_STRETCH_FRAMES = 90  # the last frames before close, when the stream sends
 EARLY_BROADCAST, LATE_BROADCAST = 36, 6  # frames between broadcasts, as observed on the stream
 MAX_BUYS_PER_SECOND = 10
 BATCH_FRAMES = mk.BATCH_FRAMES  # the market rule simulations use by default; 0 = continuous (before 30 Nov)
+CHUNKED = True  # traders see the path only as the stream delivers it, in chunks
 BELIEF_EVERY = 6  # frames between Monte Carlo beliefs stored in the bank (the late broadcast cadence)
 
 
@@ -151,7 +152,8 @@ class RoundResult:
 
 
 def play(br: BankRound, agents: list[Agent], rng: np.random.Generator, budgets: dict | None = None,
-         decide_at=frozenset(), watch: str | None = None, batch_frames: int | None = None):
+         decide_at=frozenset(), watch: str | None = None, batch_frames: int | None = None,
+         chunked: bool | None = None):
     """Play one round of the market over a banked drop, frame by frame.
 
     Buys reach the market `latency` frames after a trader decides. Under batch clearing (the
@@ -163,6 +165,7 @@ def play(br: BankRound, agents: list[Agent], rng: np.random.Generator, budgets: 
     trader named `watch`, before anyone acts that frame, so an outside controller (the RL env) can
     queue that trader's orders. Returns the RoundResult (as StopIteration.value)."""
     batch_frames = BATCH_FRAMES if batch_frames is None else batch_frames
+    chunked = CHUNKED if chunked is None else chunked
     for a in agents:
         a.reset(rng)
     m = mk.Market()
@@ -177,6 +180,12 @@ def play(br: BankRound, agents: list[Agent], rng: np.random.Generator, budgets: 
     held: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     budgets = dict(budgets or {})
     history: list[float] = []
+    # The stream delivers the path in chunks: a message every 36 frames early in the drop (each
+    # carrying the next stretch of path), every 6 near the end. Everyone gets each chunk at the
+    # same moment, so everyone's view of the ball jumps together, and their reactions land in the
+    # same batch. That synchronised reaction is what crowds a batch.
+    sent = broadcast_frames(br.close_frame, frames)
+    sent_i, seen_upto = 0, 0  # next broadcast due, and the newest frame of the path delivered so far
 
     def fill(agent, side, cost, f):
         m.net += 1 if side == "left" else -1
@@ -227,7 +236,11 @@ def play(br: BankRound, agents: list[Agent], rng: np.random.Generator, budgets: 
                     if agent.name in budgets and cost > budgets[agent.name]:
                         continue
                     fill(agent, side, cost, f)
-            frontier = min(frames - 1, f + lookahead(f, br.close_frame))
+            if chunked and (f == 0 or (sent_i < len(sent) and f >= sent[sent_i])):
+                while sent_i < len(sent) and sent[sent_i] <= f:
+                    sent_i += 1
+                seen_upto = max(seen_upto, min(frames - 1, f + lookahead(f, br.close_frame)))
+            frontier = seen_upto if chunked else min(frames - 1, f + lookahead(f, br.close_frame))
             p, c = m.prices(), m.costs()
             view = View(
                 frame=f, frontier=frontier, x=float(br.path[frontier, 0]), y=float(br.path[frontier, 1]),
@@ -292,13 +305,57 @@ def logged_stats(rounds) -> np.ndarray:
     return np.array(rows)
 
 
-def simulated_stats(bank: RoundBank, pop: Population, n: int, rng) -> np.ndarray:
+GAP_BINS = (-1.0, -0.3, -0.15, -0.05, 0.05, 0.15, 0.3, 1.0)
+
+
+def reaction_points(frames, nets, prices_left, beliefs) -> np.ndarray:
+    """How the market reacts to a mispricing: for each pair of consecutive broadcasts, the gap
+    between the forecast and the price at the first, the net shares bought by the second, and
+    whether it was an early (chunk) interval or a late (single batch) one. Rows: (gap, dnet, early)."""
     rows = []
+    for i in range(len(frames) - 1):
+        rows.append((beliefs[i] - prices_left[i], nets[i + 1] - nets[i], float(frames[i + 1] - frames[i] > 12)))
+    return np.array(rows).reshape(-1, 3)
+
+
+def reaction_curve(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Mean net shares bought after a gap, per gap bin, for early and late intervals (14 values),
+    and their standard errors."""
+    means, ses = [], []
+    for early in (1.0, 0.0):
+        for lo, hi in zip(GAP_BINS, GAP_BINS[1:]):
+            d = points[(points[:, 2] == early) & (points[:, 0] >= lo) & (points[:, 0] < hi), 1]
+            means.append(d.mean() if len(d) else np.nan)
+            ses.append(d.std() / math.sqrt(len(d)) if len(d) > 1 else np.nan)
+    return np.array(means), np.array(ses)
+
+
+def logged_reaction(rounds, belief_bank: "RoundBank") -> np.ndarray:
+    """reaction_points over logged rounds, with beliefs from a bank built from the same rounds."""
+    pts = []
+    for r, br in zip(rounds, belief_bank.rounds):
+        t = [x for x in r.ticks if x["open"] and x["net"] is not None and x["frame"] is not None and x["frontier"] is not None]
+        if len(t) > 1:
+            pts.append(reaction_points([x["frame"] for x in t], [x["net"] for x in t], [x["price_left"] for x in t],
+                                       [br.belief_at(x["frontier"]) for x in t]))
+    return np.concatenate(pts)
+
+
+def simulated_stats(bank: RoundBank, pop: Population, n: int, rng, reaction=False):
+    """Flow statistics (and, with reaction=True, reaction points) for n simulated rounds."""
+    rows, pts = [], []
     for i in rng.choice(len(bank), size=n):
         br = bank.rounds[i]
         res = run_round(br, pop.sample(rng), rng)
         bf = broadcast_frames(br.close_frame, len(br.path))
         rows.append(flow_stats(bf, res.net[bf], br.left, br.close_frame))
+        if reaction:
+            bf = bf[bf < br.close_frame]
+            nets = res.net[bf]
+            pts.append(reaction_points(bf, nets, [mk.prices(int(x))["left"] for x in nets],
+                                       [br.belief_at(min(len(br.path) - 1, f + lookahead(f, br.close_frame))) for f in bf]))
+    if reaction:
+        return np.array(rows), np.concatenate(pts)
     return np.array(rows)
 
 
@@ -309,14 +366,24 @@ def stats_distance(sim: np.ndarray, real: np.ndarray) -> float:
     return float(np.sum(((mu_s - mu_r) / se) ** 2))
 
 
+def reaction_distance(sim_points: np.ndarray, real_curve: tuple[np.ndarray, np.ndarray]) -> float:
+    mu_r, se_r = real_curve
+    mu_s, _ = reaction_curve(sim_points)
+    ok = ~(np.isnan(mu_r) | np.isnan(mu_s))
+    return float(np.sum(((mu_s[ok] - mu_r[ok]) / (se_r[ok] + 0.1)) ** 2))
+
+
 def fit_population(real: np.ndarray, bank: RoundBank, iters=8, samples=24, rounds_per_eval=80, elite=6,
-                   seed=0, progress=None) -> tuple[Population, float]:
+                   seed=0, progress=None, real_reaction: np.ndarray | None = None) -> tuple[Population, float]:
     """Fit population parameters to logged order-flow statistics with the cross-entropy method.
 
-    `real` is logged_stats(rounds). Simulation-based and noisy by design; it recovers the gross
-    shape of who trades when, not any individual bot.
+    `real` is logged_stats(rounds). With `real_reaction` (logged_reaction(...)), the fit also
+    matches how hard the market buys right after a mispricing, early and late in the drop, which
+    is what decides the price a buy actually gets. Simulation-based and noisy by design; it
+    recovers the gross shape of who trades when, not any individual bot.
     """
     rng = np.random.default_rng(seed)
+    curve = reaction_curve(real_reaction) if real_reaction is not None else None
     lo, hi = (np.array(v, dtype=float) for v in zip(*Population.SPACE.values()))
     mean, std = Population().vector(), (hi - lo) / 4
     best, best_d = Population.from_vector(mean), math.inf
@@ -325,7 +392,11 @@ def fit_population(real: np.ndarray, bank: RoundBank, iters=8, samples=24, round
         scores = []
         for v in cand:
             pop = Population.from_vector(v)
-            d = stats_distance(simulated_stats(bank, pop, rounds_per_eval, rng), real)
+            if curve is None:
+                d = stats_distance(simulated_stats(bank, pop, rounds_per_eval, rng), real)
+            else:
+                rows, pts = simulated_stats(bank, pop, rounds_per_eval, rng, reaction=True)
+                d = stats_distance(rows, real) + reaction_distance(pts, curve)
             scores.append(d)
             if d < best_d:
                 best, best_d = pop, d

@@ -108,7 +108,12 @@ def cmd_fit(a):
         print(f"only {len(real)} usable rounds; log more before fitting")
         return
     bank = RoundBank.load(a.bank)
-    pop, d = fit_population(real, bank, iters=a.iters, seed=a.seed, progress=_progress("fitting"))
+    reaction = None
+    if a.belief_bank:
+        from demon.sim import logged_reaction
+
+        reaction = logged_reaction(rounds.load(Path(a.rounds or Path(a.data) / "rounds.jsonl")), RoundBank.load(a.belief_bank))
+    pop, d = fit_population(real, bank, iters=a.iters, seed=a.seed, progress=_progress("fitting"), real_reaction=reaction)
     Path(a.out).write_text(json.dumps(pop.describe(), indent=2))
     print(f"distance {d:.2f}; population saved to {a.out}:\n{json.dumps(pop.describe(), indent=2)}")
 
@@ -234,6 +239,7 @@ def main(argv=None):
     p = sub.add_parser("fit", help="fit the opponent population to logged order flow")
     p.add_argument("--bank", default="data/bank.npz")
     p.add_argument("--rounds", help="rounds file (default data/rounds.jsonl)")
+    p.add_argument("--belief-bank", help="bank built from the same rounds (demon bank --from-logged); also fit the reaction to mispricings")
     p.add_argument("--iters", type=int, default=8)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default="data/population.json")
