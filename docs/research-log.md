@@ -102,3 +102,15 @@ Entries: Observation → Hypothesis → Test → Result → Next.
 - **Live:** deployed on the VM with the same guards (0.15 minimum, 8% of balance per round), starting from 6.96 points.
 - **Live result, 100 rounds:** 6.96 → 6.07. With exact prices from the server: over 72 buys, the forecast was spot on (belief on bought sides 0.617, won 0.625), but **fills averaged 0.28 above the quote** (quoted 0.36, paid 0.63) at every price level, so profit/share was −0.007. That's crowding inside the batch: when the forecast sees a mispricing, other bots see it too, they all join the same 0.1 s batch on the same side, and the larger side pays the cost of the whole move. The price we actually get is about fair. The simulator badly underestimates this; its opponents don't pile into the same batch.
 - **Stopped** at 6.07. **Next:** (1) fit the opponents to per-batch reactions (how much same-side flow follows a jump in our belief, within one batch), not quarter-level aggregates; (2) or trade only when belief beats quote + ~0.3, the measured crowding cost; (3) look for mispricings the crowd *doesn't* see, which is where the forecast's edge over the market (Brier 0.149 vs 0.174 at 50–75%) has to come from.
+
+## 2026-11-30: Modelling the crowd
+
+- **Observation:** live fills under batch clearing ran +0.28 over the quote; the simulator said +0.07.
+- **Hypotheses:** (a) bots crowd into the same batch; (b) everyone reacts to the same chunk of path at the same time; (c) we're slower than the fastest bots.
+- **Tests and results:**
+  - Per-batch reaction late in the drop is *weaker* in reality than in the simulator, so (a) alone doesn't explain it.
+  - Early in the drop the stream sends a chunk every 36 frames, so every view jumps together (b). Modelling that in the simulator moved its slippage only from +0.07 to +0.07–0.12.
+  - Fitting the opponents to the **reaction curve** (net shares bought after a given forecast–price gap, early and late) matched the early curve closely (e.g. +7.21 real vs +6.68 sim at a gap of 0.15–0.30), but the simulated fills were still too good: the fit had made the crowd slower (8 f) than our hero (6 f).
+  - Making the crowd fast (1 f) and sweeping our own latency: **at 36 frames, simulated fills are +0.23 over the quote and P&L −0.09/round, against +0.28 and about −0.01 live** (c). This is the first simulator setting that reproduces the live results. Even from Oregon we effectively trail the fastest bots by about a chunk.
+- **Retrained in that simulator** (250 drops, tested on 103 held out + mirrors): ES policy **+0.150 ± 0.017/round**, trading 1.3 shares/round with a 74% win rate. Edge rules 0.1–0.2 lose (−0.23 to −0.71), edge 0.3 makes +0.11, and the untrained base (what was live) makes −0.51. The policy buys one share at a time, 75% of them in the second half of the drop, only on big gaps (belief 0.70–0.85 vs quote 0.30–0.41), where the crowd reacts least.
+- **Live:** deployed on the VM with the usual guards.
