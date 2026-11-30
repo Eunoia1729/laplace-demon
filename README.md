@@ -80,11 +80,14 @@ whenever our edge beat 0.15, at the quoted prices, would have made +0.13 to +0.2
 about +1.7 points a round at a 3-frame delay but +0.6 at the ~12 frames I get from home. The
 trained policy makes +1.71 a round at 12 frames on held-out drops, against +0.84 for the best rule.
 
-**Live.** EunoiaBot's first session (simple edge rule) went from 10.00 to 10.81 points over
-8 rounds, though it paid on average 0.45 more per share than the price it saw: other bots move
-the price in the 0.2–0.8 s it takes my buy to land. The second session, with the trained
-policy and a warmed-up connection, went from 10.81 to 22.98 over its first 20 rounds. That's
-a small sample, so I'll know more as it runs.
+**Live, it's been humbling.** Over its first ~200 live rounds EunoiaBot went 10.00 → 22.98 →
+7.64. The forecast still beats the market's price live, but my buys land about 0.6 s after the
+decision (it behaves like a 36-frame delay), and by then other bots have moved the price. Cheap
+longshots were the worst: quoted 0.03, paid about twice that, won 4% of the time. After
+calibrating the simulator to the live fills, skipping anything quoted under 0.15, retraining for
+the real delay and sizing bets at 8% of the balance, it climbed back from 7.64 to 13.70 over 70
+rounds. That's encouraging, but it's not enough rounds to prove an edge. The obvious next step
+is running it next to the game server in Oregon ([docs/deploy.md](docs/deploy.md)).
 
 <img src="docs/img/leaderboard-2026-11-30-0816.png" width="300" align="right" alt="The overall leaderboard with eunoiabot at rank 692 with 12.59 points">
 
