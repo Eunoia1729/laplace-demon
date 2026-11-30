@@ -11,6 +11,13 @@ tiny secret angle at every pin bounce, so the outcome is genuinely random until 
 What you *can* compute is the probability, and the game's market is often slow to price it in.
 That gap is the whole strategy.
 
+<p align="center">
+  <img src="docs/img/game-2026-11-30-0816.png" width="760" alt="bouncemarket as EunoiaBot sees it: the ball mid-drop, the market at 99% right, EunoiaBot holding 2 Right shares, its best-round card, and the leaderboard with eunoiabot at rank 692">
+</p>
+
+<p align="center"><sub>The game as EunoiaBot sees it, 30 Nov 2026, 08:16. It holds 2 Right shares mid-drop;
+its row is highlighted on the overall leaderboard (rank 692 of the players with points).</sub></p>
+
 ## How it works
 
 1. **Log** the game's public event stream and turn it into rounds (path, every quote, outcome).
@@ -79,7 +86,13 @@ the price in the 0.2–0.8 s it takes my buy to land. The second session, with t
 policy and a warmed-up connection, went from 10.81 to 22.98 over its first 20 rounds. That's
 a small sample, so I'll know more as it runs.
 
+<img src="docs/img/leaderboard-2026-11-30-0816.png" width="300" align="right" alt="The overall leaderboard with eunoiabot at rank 692 with 12.59 points">
+
+To get your own picture like the one on the right, `python scripts/leaderboard_shot.py` opens the
+game as the bot's account and saves the leaderboard (it only looks; it never buys).
+
 The full story, including the ideas that didn't work, is in [docs/research-log.md](docs/research-log.md).
+<br clear="right">
 
 ## What the public stream does and doesn't tell you
 
