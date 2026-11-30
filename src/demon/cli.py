@@ -150,7 +150,7 @@ def cmd_train(a):
             print(f"  gen {g:3d}/{n}  mean train return {ret:+.3f}  ({time.time() - start:.0f}s)", flush=True)
 
     net = train_es(train, pop, generations=a.generations, latency=a.latency, min_cost=a.min_cost, seed=a.seed,
-                   progress=show)
+                   progress=show, min_depth=a.min_depth)
     np.save(a.out, net.params)
     print(f"saved {a.out}\nheld-out test: {len(held)} drops + mirror images, {a.n} rounds, latency {a.latency} frames")
 
@@ -159,7 +159,11 @@ def cmd_train(a):
         print(f"  {name:16s} {r['mean_pnl']:+.3f} ± {r['stderr']:.3f}/round  shares {r['shares_per_round']:.1f}  "
               f"win {r['win_rate']:.0%}", flush=True)
 
-    row("ES policy", lambda: PolicyTrader(net, latency=a.latency, min_cost=a.min_cost))
+    gate = dict(latency=a.latency, min_cost=a.min_cost, min_depth=a.min_depth)
+    row("ES policy", lambda: PolicyTrader(net, **gate))
+    for path in a.compare or []:
+        old = MLP()
+        row(Path(path).stem, lambda: PolicyTrader(old, params=np.load(path), **gate))
     row("untrained base", lambda: PolicyTrader(MLP(), latency=a.latency, min_cost=a.min_cost))
     for edge in (0.1, 0.15, 0.2, 0.3):
         row(f"edge rule {edge}", lambda: InformedTrader(edge=edge, belief_noise=0.0, latency=a.latency, burst=3,
@@ -263,6 +267,8 @@ def main(argv=None):
     p.add_argument("--generations", type=int, default=120)
     p.add_argument("--latency", type=int, default=36, help="effective delay in frames (36 matches fills from home)")
     p.add_argument("--min-cost", type=float, default=0.15, help="never buy a side quoted below this")
+    p.add_argument("--min-depth", type=float, default=0.0, help="never buy before the ball is this deep (as live)")
+    p.add_argument("--compare", action="append", help="also test this saved policy (repeatable)")
     p.add_argument("-n", type=int, default=3000, help="test rounds per strategy")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default="data/policy.npy")

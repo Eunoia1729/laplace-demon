@@ -123,3 +123,65 @@ def p_left(states: np.ndarray, nudging=True) -> float:
     """Fraction of balls that land left, each with fresh nudges (Monte Carlo P(left))."""
     return _left_fraction(np.ascontiguousarray(states, dtype=np.float64), _CONST, _ROW_Y, _PIN_X, _COUNTS,
                           nudging, 2000 * FRAME_STEPS)
+
+
+@njit(cache=True)
+def _track(states, logw, obs, c, row_y, pin_x, counts, edge_std, jitter_pos, jitter_vel):
+    """The particle filter's per-frame update (see live.Tracker.observe) over a run of frames.
+
+    For each observed frame: advance every particle one frame, weight it by how far it falls
+    outside the 0.1 px rounding box, and resample with jitter once the effective sample size
+    drops below half. Returns how many frames it got through: fewer than len(obs) means the track
+    was lost on the last of them, and the caller re-seeds before carrying on.
+    """
+    n = states.shape[0]
+    floor = c[1] - c[2]
+    inv = 0.5 / (edge_std * edge_std)
+    w = np.empty(n)
+    for f in range(obs.shape[0]):
+        ox, oy = obs[f, 0], obs[f, 1]
+        best = np.inf
+        for i in range(n):
+            s = states[i]
+            landed = s[1] >= floor
+            for _ in range(4):
+                if landed:
+                    break
+                _step(s, c, row_y, pin_x, counts, True)
+                landed = s[1] >= floor
+            if landed:
+                logw[i] = -np.inf
+                continue
+            ex = max(abs(s[0] - ox) - 0.05, 0.0)
+            ey = max(abs(s[1] - oy) - 0.05, 0.0)
+            logw[i] -= (ex * ex + ey * ey) * inv
+            best = min(best, max(ex, ey))
+        top = logw.max()
+        if best > 0.02 or not np.isfinite(top):
+            return f + 1, True
+        total = 0.0
+        for i in range(n):
+            w[i] = math.exp(logw[i] - top)
+            total += w[i]
+        sq = 0.0
+        for i in range(n):
+            w[i] /= total
+            sq += w[i] * w[i]
+        if 1.0 / sq < n / 2:
+            cdf = np.cumsum(w)
+            pick = np.searchsorted(cdf, np.random.random(n) * cdf[-1])
+            old = states.copy()
+            for i in range(n):
+                j = min(pick[i], n - 1)
+                states[i, 0] = old[j, 0] + np.random.normal(0.0, jitter_pos)
+                states[i, 1] = old[j, 1] + np.random.normal(0.0, jitter_pos)
+                states[i, 2] = old[j, 2] + np.random.normal(0.0, jitter_vel)
+                states[i, 3] = old[j, 3] + np.random.normal(0.0, jitter_vel)
+                logw[i] = 0.0
+    return obs.shape[0], False
+
+
+def track(states: np.ndarray, logw: np.ndarray, obs, edge_std=0.01, jitter=(1e-4, 1e-3)) -> tuple[int, bool]:
+    """Particle-filter over observed frames obs (float[k, 2]), in place: (frames processed, lost)."""
+    obs = np.ascontiguousarray(obs, dtype=np.float64).reshape(-1, 2)
+    return _track(states, logw, obs, _CONST, _ROW_Y, _PIN_X, _COUNTS, edge_std, jitter[0], jitter[1])

@@ -34,9 +34,11 @@ FPS = 60
 
 
 class Tracker:
-    """physics.track, one frame at a time, on the compiled kernel."""
+    """physics.track, a chunk of frames at a time, on the compiled kernel."""
 
-    def __init__(self, particles=2000, rng=None, edge_std=0.01, jitter=(1e-4, 1e-3)):
+    def __init__(self, particles=500, rng=None, edge_std=0.01, jitter=(1e-4, 1e-3)):
+        # 500 particles forecast as well as 2000 on logged drops (Brier 0.189 vs 0.189 mid-drop)
+        # at a quarter of the cost, which is time the fast bots use to get in first.
         self.n, self.rng, self.edge_std, self.jitter = particles, rng or np.random.default_rng(), edge_std, jitter
         self.engine = Engine()
         self.path: list = []
@@ -49,23 +51,19 @@ class Tracker:
 
     def observe(self, pos):
         """The next frame's rounded position."""
-        self.path.append(pos)
-        landed = fast.advance(self.s, 1)
-        outside = np.maximum(np.abs(self.s[:, :2] - np.asarray(pos)) - 0.05, 0)
-        self.logw += -0.5 * np.sum(outside**2, axis=1) / self.edge_std**2
-        self.logw[landed] = -np.inf
-        best = np.where(landed, np.inf, outside.max(axis=1)).min()
-        if best > 0.02 or not np.isfinite(self.logw).any():  # lost track: re-seed locally
-            self.s = filtered_states(np.array(self.path), self.engine, self.n, self.rng)
-            self.logw[:] = 0
-            return
-        w = np.exp(self.logw - self.logw.max())
-        w /= w.sum()
-        if 1 / np.sum(w**2) < self.n / 2:
-            self.s = self.s[self.rng.choice(self.n, size=self.n, p=w)]
-            self.s[:, :2] += self.rng.normal(0, self.jitter[0], (self.n, 2))
-            self.s[:, 2:] += self.rng.normal(0, self.jitter[1], (self.n, 2))
-            self.logw[:] = 0
+        self.observe_many([pos])
+
+    def observe_many(self, positions):
+        """The next frames' rounded positions, in one compiled pass. A chunk can be 48 frames, and
+        stepping the filter frame by frame from Python cost ~1.3 ms a frame on the VM."""
+        positions = list(positions)
+        while positions:
+            done, lost = fast.track(self.s, self.logw, positions, self.edge_std, self.jitter)
+            self.path.extend(positions[:done])
+            positions = positions[done:]
+            if lost:  # re-seed locally from the path so far
+                self.s = filtered_states(np.array(self.path), self.engine, self.n, self.rng)
+                self.logw[:] = 0
 
     def belief(self, k=128) -> float:
         w = np.exp(self.logw - self.logw.max())
@@ -108,6 +106,7 @@ class LiveTrader:
         warm = np.array([[200.0, 0.0, 0.0, 0.0]])
         fast.advance(warm.copy(), 1)
         fast.p_left(warm)
+        fast.track(np.array([[200.0, 0.0, 0.0, 0.0]] * 4), np.zeros(4), [[200.0, 0.1]])
         self.tracker = Tracker()
         self._reset_round()
 
@@ -198,9 +197,11 @@ class LiveTrader:
             self.tracked_to = 0
         if self.tracked_to < 0:
             return  # joined mid-drop: sit this round out
+        new = []
         while self.tracked_to + 1 in self.positions:
             self.tracked_to += 1
-            self.tracker.observe(self.positions[self.tracked_to])
+            new.append(self.positions[self.tracked_to])
+        self.tracker.observe_many(new)
         if not g.get("betting_open"):
             return
         t0 = time.perf_counter()
@@ -269,16 +270,17 @@ class LiveTrader:
                                 continue
                             for event, data in iter_sse(resp.iter_lines()):
                                 t = time.time()
+                                mono = time.monotonic_ns()
                                 payload = json.loads(data)
-                                self.raw.write({"t": t, "mono": time.monotonic_ns(), "event": event, "data": payload})
+                                if event == "game":  # decide (and send) before touching the disk
+                                    self.on_game(payload, t)
+                                self.raw.write({"t": t, "mono": mono, "event": event, "data": payload})
                                 if event == "me":
                                     self.me = payload
                                     if self.round_buys == 0:  # e.g. last round's payout landing late
                                         self.round_start_points = payload.get("points")
                                     if self.name and self.me.get("name") != self.name and not self.me.get("name"):
                                         self.claim_name(client)
-                                elif event == "game":
-                                    self.on_game(payload, t)
                                 if self.stop.is_set():
                                     break
                     except (httpx.HTTPError, OSError) as exc:

@@ -13,11 +13,11 @@ part turned out to be everything after that: getting a fair price when a crowd o
 the same thing at the same moment.
 
 <p align="center">
-  <img src="docs/img/game-2026-11-30-1449.png" width="760" alt="bouncemarket as EunoiaBot sees it: the ball near the top of the board, the market at 54% left, EunoiaBot's balance of 34.43, its best-round card, and the overall leaderboard with eunoiabot at rank 214">
+  <img src="docs/img/game-2026-12-01-0319.png" width="760" alt="bouncemarket as EunoiaBot sees it: the ball halfway down the board, the market at 30% left, EunoiaBot's balance of 132.61, its best-round card, and the overall leaderboard with eunoiabot at rank 57">
 </p>
 
-<p align="center"><sub>The game as EunoiaBot sees it on 30 Nov 2026: balance 34.43, rank 214 on the overall
-leaderboard, up from 5.68 points and rank ~700 earlier that day.</sub></p>
+<p align="center"><sub>The game as EunoiaBot sees it on 30 Nov 2026 (21:49 UTC): balance 132.61 and rank 57
+on the overall leaderboard, its best so far, up from 5.68 points and rank ~700 that morning.</sub></p>
 
 ## How it works
 
@@ -91,11 +91,16 @@ fastest bots by about a chunk.
 
 **Live, it now makes a small, steady profit.** The policy trained against that crowd buys rarely
 (under one share a round), one share at a time, mostly in the second half of the drop and only
-on big mispricings. Over its first ~650 live rounds it went from 5.68 to 34 points. Its buys won
-72% of the time against an average price of 0.656, about **+0.07 per traded round (t ≈ 2)**:
-small, and below the simulator's estimate, but the first result that's unlikely to be luck.
+on big mispricings. Over its first ~650 live rounds it went from 5.68 to 34 points, about +0.07
+per traded round (t ≈ 2). The live logs then showed that nearly all the profit came from buys
+made once the ball was three-quarters of the way down, so the bot now only trades there. That
+held up out of sample: **+0.18 per traded round (t = 3.5), 83% of buys winning**.
 
-<img src="docs/img/leaderboard-2026-11-30-1449.png" width="280" align="right" alt="The overall leaderboard with eunoiabot at rank 214 with 34.43 points">
+**Best standing so far:** rank **57** on the overall leaderboard, a peak of
+**135.02 points**, and rank **6** on the last-60-minutes board. The top bots are in the
+tens of thousands; they win on speed, and a forecast alone doesn't close that gap.
+
+<img src="docs/img/leaderboard-2026-12-01-0319.png" width="280" align="right" alt="The overall leaderboard with eunoiabot at rank 57 with 132.61 points">
 
 The full story, including everything that didn't work (an overfit policy that liked one side,
 a tracker that lost the ball, a strategy that died when the rules changed mid-run), is in the

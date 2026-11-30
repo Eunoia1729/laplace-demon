@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from demon.board import DEFAULT_BOARD
 from demon.opponents import Agent, Population, View
 from demon.sim import BankRound, RoundBank, run_round
 
@@ -85,9 +86,13 @@ def base_scores(x: np.ndarray) -> np.ndarray:
 class PolicyTrader(Agent):
     """Plays a fixed MLP greedily. Keeps track of its own holdings and budget for its features."""
 
-    def __init__(self, net: MLP, params=None, latency=12, period=6, budget=10.0, name="hero", min_cost=0.0):
+    def __init__(self, net: MLP, params=None, latency=12, period=6, budget=10.0, name="hero", min_cost=0.0,
+                 min_depth=0.0):
         self.net, self.params, self.latency, self.period, self.budget0, self.name = net, params, latency, period, budget, name
         self.min_cost = min_cost  # never buy a side quoted below this
+        # Never buy before the ball is this deep, as a fraction of the last pin row's height (the
+        # live depth gate: early buys land in crowded batches).
+        self.min_y = min_depth * DEFAULT_BOARD.last_row_y
 
     def reset(self, rng):
         super().reset(rng)
@@ -95,7 +100,7 @@ class PolicyTrader(Agent):
         self.next = 0
 
     def act(self, v: View):
-        if v.frame < self.next:
+        if v.frame < self.next or v.y < self.min_y:
             return []
         self.next = v.frame + self.period
         left = side_features(v, self.held, self.budget, "left")
@@ -118,8 +123,8 @@ class PolicyTrader(Agent):
 _W: dict = {}
 
 
-def _init(bank, pop, net, latency, budget, min_cost):
-    _W.update(bank=bank, pop=pop, net=net, latency=latency, budget=budget, min_cost=min_cost)
+def _init(bank, pop, net, latency, budget, min_cost, min_depth=0.0):
+    _W.update(bank=bank, pop=pop, net=net, latency=latency, budget=budget, min_cost=min_cost, min_depth=min_depth)
 
 
 def _score(args):
@@ -129,7 +134,8 @@ def _score(args):
     total = 0.0
     for i, rid in enumerate(round_ids):
         r = np.random.default_rng([seed, i])
-        hero = PolicyTrader(net, params, latency=_W["latency"], budget=_W["budget"], min_cost=_W["min_cost"])
+        hero = PolicyTrader(net, params, latency=_W["latency"], budget=_W["budget"], min_cost=_W["min_cost"],
+                            min_depth=_W["min_depth"])
         res = run_round(bank.rounds[rid], pop.sample(r) + [hero], r, budgets={"hero": _W["budget"]})
         total += res.pnl.get("hero", 0.0)
     return total / len(round_ids)
@@ -143,13 +149,14 @@ def mirrored(br: BankRound) -> BankRound:
 
 
 def train_es(bank: RoundBank, pop: Population, generations=100, pairs=16, rounds_per_gen=96, sigma=0.1,
-             lr=0.05, hidden=16, latency=12, budget=10.0, min_cost=0.0, seed=0, workers=None, progress=None) -> MLP:
+             lr=0.05, hidden=16, latency=12, budget=10.0, min_cost=0.0, seed=0, workers=None, progress=None, min_depth=0.0) -> MLP:
     net = MLP(hidden)
     rng = np.random.default_rng(seed)
     bank = RoundBank(bank.rounds + [mirrored(r) for r in bank.rounds])
     theta = np.zeros(net.size)  # = the base edge rule
     m, v = np.zeros_like(theta), np.zeros_like(theta)  # Adam
-    with ProcessPoolExecutor(workers, initializer=_init, initargs=(bank, pop, net, latency, budget, min_cost)) as pool:
+    with ProcessPoolExecutor(workers, initializer=_init, initargs=(bank, pop, net, latency, budget, min_cost,
+                                                                            min_depth)) as pool:
         for g in range(generations):
             ids = rng.choice(len(bank), size=rounds_per_gen)
             crn = int(rng.integers(1 << 31))
