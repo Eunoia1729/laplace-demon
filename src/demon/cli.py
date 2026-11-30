@@ -46,9 +46,9 @@ def cmd_compact(a):
 def cmd_rounds(a):
     from demon import logger, rounds
 
-    files = logger.raw_files(Path(a.data) / "raw")
-    built = list(rounds.assemble(logger.read_raw(files)))
-    n = rounds.save(built, Path(a.data) / "rounds.jsonl")
+    files = [f for d in a.raw or [str(Path(a.data) / "raw")] for f in logger.raw_files(Path(d))]
+    built = [r for r in rounds.assemble(logger.read_raw(files)) if a.since is None or r.started_at >= a.since]
+    n = rounds.save(built, Path(a.out or Path(a.data) / "rounds.jsonl"))
     print(f"{n} rounds from {len(files)} raw files, {sum(r.complete for r in built)} complete")
 
 
@@ -103,7 +103,7 @@ def cmd_fit(a):
     from demon import rounds
     from demon.sim import RoundBank, fit_population, logged_stats
 
-    real = logged_stats(rounds.load(Path(a.data) / "rounds.jsonl"))
+    real = logged_stats(rounds.load(Path(a.rounds or Path(a.data) / "rounds.jsonl")))
     if len(real) < 20:
         print(f"only {len(real)} usable rounds; log more before fitting")
         return
@@ -217,7 +217,11 @@ def main(argv=None):
     p.set_defaults(fn=cmd_log)
 
     sub.add_parser("compact", help="gzip finished raw files").set_defaults(fn=cmd_compact)
-    sub.add_parser("rounds", help="assemble raw events into data/rounds.jsonl").set_defaults(fn=cmd_rounds)
+    p = sub.add_parser("rounds", help="assemble raw events into data/rounds.jsonl")
+    p.add_argument("--raw", action="append", help="raw directory (repeatable; default data/raw)")
+    p.add_argument("--since", type=float, help="only rounds that started at or after this Unix time")
+    p.add_argument("--out", help="output file (default data/rounds.jsonl)")
+    p.set_defaults(fn=cmd_rounds)
     sub.add_parser("stats", help="summarise logged rounds").set_defaults(fn=cmd_stats)
 
     p = sub.add_parser("bank", help="build a bank of drops for simulation")
@@ -229,6 +233,7 @@ def main(argv=None):
 
     p = sub.add_parser("fit", help="fit the opponent population to logged order flow")
     p.add_argument("--bank", default="data/bank.npz")
+    p.add_argument("--rounds", help="rounds file (default data/rounds.jsonl)")
     p.add_argument("--iters", type=int, default=8)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default="data/population.json")
