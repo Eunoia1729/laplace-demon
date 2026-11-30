@@ -100,6 +100,11 @@ class LiveTrader:
         self.me: dict = {}
         self.rounds_done = 0
         self.stop = threading.Event()
+        # Compile the physics kernels now: the first call takes seconds, and must not happen
+        # mid-round on the first decision.
+        warm = np.array([[200.0, 0.0, 0.0, 0.0]])
+        fast.advance(warm.copy(), 1)
+        fast.p_left(warm)
         self.tracker = Tracker()
         self._reset_round()
 
