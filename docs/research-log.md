@@ -83,3 +83,9 @@ Entries: Observation → Hypothesis → Test → Result → Next.
 
 - **Result:** 7.64 → 16.01 (round ~110) → 9.33 at round 415: +1.69 overall, about +0.004 per round. Within noise of zero. With the longshot filter and 8% sizing the losses stayed small, but from a home connection (~0.6 s effective delay) the forecast's edge doesn't survive execution.
 - **Stopped** at 9.33 points. The bot shouldn't trade live again until it runs close to the game server (Oregon, docs/deploy.md), followed by recalibrating fills there and retraining for that latency.
+
+## 2026-11-30: Moving to Oregon
+
+- Deployed to a free Google Cloud e2-micro in us-west1-b. Warm round trip 29 ms (1.8 frames) vs 107 ms from home: not the few ms hoped for (traffic still goes through Cloudflare), but 3.7× better. Decisions take a median 8 ms and p95 20 ms on the small CPU. The first numba call took 3.8 s, so the kernels now warm up at startup.
+- Running live there with the 36-frame policy and the same guards (0.15 minimum price, 8% of the balance per round), starting from 9.33 points.
+- **Next:** after an hour, compare its fills with the simulator to find the new effective latency, then retrain for it.

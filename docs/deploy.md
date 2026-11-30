@@ -44,3 +44,26 @@ for a few milliseconds per broadcast.
 
 Run only one copy of the trader, from one place: two processes on the same account would race
 each other's buys.
+
+## What I actually run
+
+Google Cloud's always-free e2-micro in `us-west1-b` (Oregon), Debian 12, 10 GB *standard*
+persistent disk (the default "balanced" disk isn't free), no inbound firewall rules, and a $1
+budget alert on the project. From there `demon ping` gives a 29 ms warm round trip (1.8 frames),
+against 107 ms from home; decisions take a median 8 ms on its small CPU.
+
+The code goes over as a `git archive` snapshot with `gcloud compute scp`, so the VM never needs
+access to GitHub, and the bot runs as a systemd service that restarts on failure and on boot:
+
+```ini
+# /etc/systemd/system/eunoiabot.service
+[Service]
+User=<you>
+WorkingDirectory=/home/<you>/laplace-demon
+ExecStart=/home/<you>/laplace-demon/.venv/bin/demon --data data trade --name EunoiaBot \
+    --policy data/policy_lat36.npy --min-cost 0.15 --spend-fraction 0.08 --max-spend 3 --min-points 3
+Restart=on-failure
+RestartSec=10
+```
+
+`sudo systemctl stop eunoiabot` stops it; `journalctl -u eunoiabot -f -o cat` follows its rounds.
