@@ -78,3 +78,8 @@ Entries: Observation → Hypothesis → Test → Result → Next.
 - **Result:** live matches the simulator at **~36 frames** (0.6 s) below 0.6, e.g. quoted 0.21 → paid 0.32 live vs 0.30 at 36 f. Live per-share P&L over 472 buys: longshots under 0.15 lost (−0.025, won 4%), everything else was flat to slightly positive, +0.011 overall. Even at 36 f, though, the simulator says the old policy earns +0.95/round, so it still misses something; the likely culprit is adverse selection (real bots are better informed than our simulated ones when they disagree with us).
 - **Retrained** at 36 f with a 0.15 minimum price: +0.77 ± 0.10/round on held-out drops + mirrors, vs its untrained base +0.17 and the best edge rule +0.25. Given the simulator's optimism, the live expectation is much lower. It's now live with the 8%-of-balance cap.
 - **Hosting:** the game runs in Render's default region (Oregon). Google Cloud's always-free e2-micro in us-west1 is the cheapest close host ($0). See docs/deploy.md.
+
+## 2026-11-30: 415 live rounds with the 36-frame policy
+
+- **Result:** 7.64 → 16.01 (round ~110) → 9.33 at round 415: +1.69 overall, about +0.004 per round. Within noise of zero. With the longshot filter and 8% sizing the losses stayed small, but from a home connection (~0.6 s effective delay) the forecast's edge doesn't survive execution.
+- **Stopped** at 9.33 points. The bot shouldn't trade live again until it runs close to the game server (Oregon, docs/deploy.md), followed by recalibrating fills there and retraining for that latency.
