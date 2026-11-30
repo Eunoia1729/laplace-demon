@@ -53,7 +53,8 @@ demon trade --name EunoiaBot --policy data/policy.npy
 pytest
 ```
 
-Everything under `data/` stays local and out of git.
+Everything under `data/` stays local and out of git. To run the bot close to the game server
+(it's in Oregon), see [docs/deploy.md](docs/deploy.md).
 
 ## Results so far
 

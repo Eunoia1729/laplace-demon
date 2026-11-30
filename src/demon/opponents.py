@@ -112,6 +112,7 @@ class InformedTrader(Agent):
     period: int = 6
     burst: int = 3
     max_cost: float = 0.99
+    min_cost: float = 0.0  # skip longshots quoted below this (their fills run far above the quote)
 
     def reset(self, rng):
         super().reset(rng)
@@ -124,7 +125,7 @@ class InformedTrader(Agent):
         b = min(max(v.belief, 1e-4), 1 - 1e-4)
         b = 1 / (1 + math.exp(-(math.log(b / (1 - b)) + self.rng.normal(0, self.belief_noise))))
         side, p, c = ("left", b, v.cost_left) if b >= 0.5 else ("right", 1 - b, v.cost_right)
-        if p < self.min_confidence or p - c < self.edge or c > self.max_cost:
+        if p < self.min_confidence or p - c < self.edge or c > self.max_cost or c < self.min_cost:
             return []
         return [side] * self.burst
 

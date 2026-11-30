@@ -144,7 +144,8 @@ def cmd_train(a):
         if g % 20 == 0 or g == n:
             print(f"  gen {g:3d}/{n}  mean train return {ret:+.3f}  ({time.time() - start:.0f}s)", flush=True)
 
-    net = train_es(train, pop, generations=a.generations, latency=a.latency, seed=a.seed, progress=show)
+    net = train_es(train, pop, generations=a.generations, latency=a.latency, min_cost=a.min_cost, seed=a.seed,
+                   progress=show)
     np.save(a.out, net.params)
     print(f"saved {a.out}\nheld-out test: {len(held)} drops + mirror images, {a.n} rounds, latency {a.latency} frames")
 
@@ -153,10 +154,11 @@ def cmd_train(a):
         print(f"  {name:16s} {r['mean_pnl']:+.3f} ± {r['stderr']:.3f}/round  shares {r['shares_per_round']:.1f}  "
               f"win {r['win_rate']:.0%}", flush=True)
 
-    row("ES policy", lambda: PolicyTrader(net, latency=a.latency))
-    row("untrained base", lambda: PolicyTrader(MLP(), latency=a.latency))
+    row("ES policy", lambda: PolicyTrader(net, latency=a.latency, min_cost=a.min_cost))
+    row("untrained base", lambda: PolicyTrader(MLP(), latency=a.latency, min_cost=a.min_cost))
     for edge in (0.1, 0.15, 0.2, 0.3):
-        row(f"edge rule {edge}", lambda: InformedTrader(edge=edge, belief_noise=0.0, latency=a.latency, burst=3))
+        row(f"edge rule {edge}", lambda: InformedTrader(edge=edge, belief_noise=0.0, latency=a.latency, burst=3,
+                                                        min_cost=a.min_cost))
 
 
 def cmd_trade(a):
@@ -170,9 +172,9 @@ def cmd_trade(a):
 
         from demon.policy import MLP, PolicyTrader
 
-        agent = PolicyTrader(MLP(params=np.load(a.policy)), latency=0)
+        agent = PolicyTrader(MLP(params=np.load(a.policy)), latency=0, min_cost=a.min_cost)
     else:
-        agent = InformedTrader(edge=a.edge, belief_noise=0.0, latency=0, burst=a.burst)
+        agent = InformedTrader(edge=a.edge, belief_noise=0.0, latency=0, burst=a.burst, min_cost=a.min_cost)
     trader = LiveTrader(agent, Path(a.data), name=a.name, dry_run=a.dry_run, max_rounds=a.rounds,
                         min_points=a.min_points, max_spend_per_round=a.max_spend,
                         spend_fraction=a.spend_fraction)
@@ -180,6 +182,26 @@ def cmd_trade(a):
         trader.run()
     except KeyboardInterrupt:
         print("stopped")
+
+
+def cmd_ping(a):
+    """Warm round-trip time to the game server: the latency a buy pays, before stream lag."""
+    import statistics
+
+    import httpx
+
+    from demon.logger import BASE_URL, USER_AGENT
+
+    with httpx.Client(base_url=BASE_URL, headers={"User-Agent": USER_AGENT}, timeout=5.0) as client:
+        client.get("/board")  # open the connection first; a cold one adds DNS and TLS
+        times = []
+        for _ in range(a.n):
+            t = time.perf_counter()
+            client.get("/board")
+            times.append((time.perf_counter() - t) * 1000)
+            time.sleep(0.2)
+    med = statistics.median(times)
+    print(f"warm round trip: median {med:.0f} ms (min {min(times):.0f}, max {max(times):.0f}) = {med / 16.67:.1f} frames")
 
 
 def main(argv=None):
@@ -228,7 +250,8 @@ def main(argv=None):
     p.add_argument("--population", default="data/population_logged.json")
     p.add_argument("--train", type=int, default=600, help="drops to train on; the rest are held out")
     p.add_argument("--generations", type=int, default=120)
-    p.add_argument("--latency", type=int, default=12)
+    p.add_argument("--latency", type=int, default=36, help="effective delay in frames (36 matches fills from home)")
+    p.add_argument("--min-cost", type=float, default=0.15, help="never buy a side quoted below this")
     p.add_argument("-n", type=int, default=3000, help="test rounds per strategy")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default="data/policy.npy")
@@ -244,7 +267,12 @@ def main(argv=None):
     p.add_argument("--min-points", type=float, default=3.0, help="never buy below this many points")
     p.add_argument("--max-spend", type=float, default=5.0, help="most points to spend in one round")
     p.add_argument("--spend-fraction", type=float, help="also cap a round's spending at this fraction of the balance")
+    p.add_argument("--min-cost", type=float, default=0.15, help="never buy a side quoted below this")
     p.set_defaults(fn=cmd_trade)
+
+    p = sub.add_parser("ping", help="measure the warm round trip to the game server")
+    p.add_argument("-n", type=int, default=20)
+    p.set_defaults(fn=cmd_ping)
 
     a = ap.parse_args(argv)
     a.fn(a)
