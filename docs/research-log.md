@@ -92,3 +92,11 @@ Entries: Observation → Hypothesis → Test → Result → Next.
 - **The rules changed under us.** At 03:32 UTC on 30 Nov, about an hour before the Oregon deployment, the game switched to **batch clearing**: buys are collected for 0.1 s (6 frames) and each batch clears at one price; a buy's response waits for its batch (hence ~138 ms buys even from Oregon, where a GET takes 29 ms). The simulator, the opponent fit (810 rounds, all pre-change) and both policies assume the old continuous market. The 09:00–09:30 local slide in the previous live session lines up with the change too.
 - **Oregon result under the new rules:** 9.33 → 6.96 over 34 rounds. Stopped and the service disabled.
 - **Next:** model batch clearing in `market`/`sim`, log a few hours under the new rules (the bot's dry-run logs the stream; buy responses now include the exact price charged), re-fit the opponents, retrain, and only then trade again.
+
+## 2026-11-30: Retraining for batch clearing
+
+- **Data:** 353 complete rounds played since the change (134 from the laptop, 219 logged in dry-run on the VM).
+- **Opponents:** fitted with the batch-clearing simulator, distance 4.5. The market got thinner: ~1.4 informed bots and ~1.4 snipers per round, against ~3 of each before. Speed matters less inside a 0.1 s batch.
+- **Forecast vs market, new rules:** tracked beliefs beat the market's price in *every* phase now: Brier 0.240 vs 0.252 (0–25%), 0.228 vs 0.234, 0.149 vs 0.174 (50–75%), 0.054 vs 0.066 (75–90%), and 0.013 vs **0.031** at 90–100%, where under continuous trading we lost (0.007 vs 0.005). Batch clearing seems to have slowed late price discovery, which is exactly where a fast, accurate forecast helps.
+- **Policy:** ES at 6 frames (the VM) with a 0.15 minimum price: +1.52 ± 0.05/round on held-out drops + mirrors, vs +1.36 for the best edge rule (0.3) and +0.90 for its untrained base. The simulator has been optimistic before, so the live number is what counts.
+- **Live:** deployed on the VM with the same guards (0.15 minimum, 8% of balance per round), starting from 6.96 points.
