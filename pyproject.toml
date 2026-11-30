@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "laplace-demon"
-version = "0.1.0"
-description = "A data logger and digital twin (physics, market, opponents) for bouncemarket."
+version = "0.2.0"
+description = "A trading bot for bouncemarket: ball tracking, a simulated market, and a live trader."
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.24", "httpx>=0.25"]
+dependencies = ["numpy>=1.24", "httpx>=0.25", "numba>=0.58"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]

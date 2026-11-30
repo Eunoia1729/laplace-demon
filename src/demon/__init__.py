@@ -1,3 +1,3 @@
-"""laplace-demon: a data logger and digital twin for bouncemarket."""
+"""laplace-demon: a trading bot for bouncemarket."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

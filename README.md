@@ -1,65 +1,97 @@
 # laplace-demon
 
-> *An intellect which at a certain moment would know all forces that set nature in motion, and all positions of all items of which nature is composed… for such an intellect nothing would be uncertain.* — Laplace, 1814
+> *An intellect which at a certain moment would know all forces that set nature in motion, and all positions of all items of which nature is composed… for such an intellect nothing would be uncertain.* (Laplace, 1814)
 
-A data logger and digital twin for [bouncemarket](https://bouncemarket.minhanhday.com/), the
-browser game where a ball falls through pins and players trade Left/Right shares on where it
-lands ([Show HN](https://news.ycombinator.com/item?id=50667726)).
+A trading bot for [bouncemarket](https://bouncemarket.minhanhday.com/), the browser game from
+[Show HN](https://news.ycombinator.com/item?id=50667726) where a ball falls through a board of pins
+and everyone trades Left/Right shares on where it'll land. It plays as **EunoiaBot**.
 
-The server adds a secret random turn at every pin bounce, so no demon can know the outcome
-for certain. What it *can* know is the exact probability. This repo builds that probability, and a
-simulated market to test strategies against, before any of them touches the live game.
+Laplace's demon could predict the ball exactly. This one can't: the server nudges the ball by a
+tiny secret angle at every pin bounce, so the outcome is genuinely random until late in the drop.
+What you *can* compute is the probability, and the game's market is often slow to price it in.
+That gap is the whole strategy.
 
-## What's here
+## How it works
 
-| Layer | Module | What it does |
-| --- | --- | --- |
-| Logger | `demon.logger` | Records the public SSE stream losslessly (one read-only connection, never trades) into hourly JSONL files |
-| Rounds | `demon.rounds` | Assembles raw events into rounds: full path, every quote, net order flow, outcome, top-10 leaderboard before/after |
-| Physics twin | `demon.physics` | Vectorised NumPy engine matching the server's integrator. Monte Carlo `p_left` over the hidden nudges, from an exact state or from rounded stream positions |
-| Market twin | `demon.market` | The LMSR market maker (b = 7, cent rounding, caps), plus inverting quotes back to the net share count |
-| Opponent twin | `demon.opponents` | House traders (the server's counterparty rules) and parametric archetypes: informed stream-readers, high-confidence snipers, noise humans and momentum traders. Fits the population to logged flow with the cross-entropy method |
-| Simulator | `demon.sim` | Round bank (pre-computed drops with belief curves), frame-accurate market simulation (latency, stream look-ahead, 10 buys/s limit, close 12 frames before the last row), backtesting, and a gym-style `BounceEnv` for RL |
+1. **Log** the game's public event stream and turn it into rounds (path, every quote, outcome).
+2. **Track** the ball with a particle filter from the first frame, and roll the particles forward
+   with random nudges to get P(left) at every moment.
+3. **Simulate** the market: the LMSR market maker, the server's house traders, and a population of
+   bots and humans fitted to the logged order flow.
+4. **Train** a policy in that simulator, test it on drops it hasn't seen, then **trade** live.
 
-## Quick start
+```
+src/demon/
+  logger.py     records the SSE stream to hourly JSONL files
+  rounds.py     raw events -> rounds, with net order flow recovered from the quotes
+  board.py      board geometry (matches GET /board)
+  physics.py    vectorised physics engine, Monte Carlo beliefs, the particle-filter tracker
+  fast.py       numba versions of the hot loops, for live use (~14 ms per belief)
+  market.py     LMSR pricing (b = 7) and quote inversion
+  opponents.py  house traders, informed bots, snipers, noise and momentum traders
+  sim.py        round bank, frame-accurate market sim, backtests, population fitting, gym-style env
+  policy.py     small MLP policy trained with evolution strategies
+  live.py       the live trader
+  cli.py        the `demon` command
+```
+
+## Usage
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -e '.[dev]'
 
-demon log                    # leave running; Ctrl-C to stop. Writes data/raw/
-demon rounds                 # raw events -> data/rounds.jsonl
-demon stats                  # calibration of market prices, top-10 P&L per round
+demon log                         # record the stream (Ctrl-C to stop)
+demon rounds && demon stats       # build rounds, see market calibration and top-10 P&L
 
-demon bank -n 1000           # simulate 1000 drops with MC beliefs -> data/bank.npz (~2.5 min on 16 cores)
-demon fit                    # fit the opponent population to your logged rounds -> data/population.json
-demon eval --population data/population.json --edge 0.05   # backtest the baseline strategy
+demon bank --from-logged -n 800   # track real logged drops -> data/bank_logged.npz
+demon fit --bank data/bank_logged.npz --out data/population_logged.json
+demon train --latency 12          # ES policy, tested on held-out drops + their mirror images
+demon eval --bank data/bank_logged.npz --population data/population_logged.json --edge 0.15
+
+demon trade --dry-run --rounds 5  # decide without buying
+demon trade --name EunoiaBot --policy data/policy.npy
 pytest
 ```
 
-RL: `BounceEnv(bank, population)` has `reset()` / `step(action)` with gymnasium semantics (one
-episode = one round, reward = round profit), and drops into any PPO or DQN loop.
+Everything under `data/` stays local and out of git.
 
-## How faithful is the twin?
+## Results so far
 
-Checked against the live stream (see `tests/`):
+From 810 rounds logged over three hours, and two live sessions.
 
-- **Board:** default geometry is identical to `GET /board`.
-- **Physics:** free fall reproduces the streamed path to the 0.1 px rounding until first contact. One-frame-ahead predictions from estimated states have a median error of 0.04 px, which is the rounding noise.
-- **Market:** every logged quote is explained exactly by LMSR with b = 7.
-- **Close rule:** betting closes 12 frames before the ball first crosses y = 516, on every logged round.
-- **Opponents:** approximate. The public stream carries only aggregate quotes, so individual trades and their accounts are not observable. Fitted to 810 real rounds, the simulated order flow matches the real flow in each quarter of the betting window to within ~1–2 standard errors, and the best simple strategy earns about what the real top bots do. Parameters are not uniquely identified (see `docs/research-log.md`).
+**The model matches the game.** The physics reproduces the streamed path to the 0.1 px rounding
+(the tests check it against a captured stream), every quote ever logged fits LMSR with b = 7
+exactly, and betting closes 12 frames before the ball reaches the last row on every round.
 
-## Data you can and can't get
+**The forecast beats the market's price for most of the drop.** On real drops, tracked
+beliefs have a lower Brier score than the market's price over the first 75% of the betting
+window (0.140 vs 0.164 at 50–75%), tie at 75–90%, and lose slightly in the last 10%. Buying
+whenever our edge beat 0.15, at the quoted prices, would have made +0.13 to +0.22 per share.
 
-The stream gives: the ball path (rounded to 0.1 px, up to 48 frames ahead early on and 12 frames late in the drop), prices and costs at each broadcast (every 36 frames early, every 6 late), online count, your own account, and the top-10 leaderboard. Per-trade data with accounts exists only in the server's private round log.
+**Speed matters as much as the forecast.** In the simulator, the best simple rule makes
+about +1.7 points a round at a 3-frame delay but +0.6 at the ~12 frames I get from home. The
+trained policy makes +1.71 a round at 12 frames on held-out drops, against +0.84 for the best rule.
 
-## Etiquette
+**Live.** EunoiaBot's first session (simple edge rule) went from 10.00 to 10.81 points over
+8 rounds, though it paid on average 0.45 more per share than the price it saw: other bots move
+the price in the 0.2–0.8 s it takes my buy to land. The second session, with the trained
+policy and a warmed-up connection, went from 10.81 to 22.98 over its first 20 rounds. That's
+a small sample, so I'll know more as it runs.
 
-This is one person's hobby server, and the points aren't money.
+The full story, including the ideas that didn't work, is in [docs/research-log.md](docs/research-log.md).
 
-- The logger opens **one** stream with a stable guest id and backs off on refusal, like the real page.
-- Don't run many accounts or many streams: the server limits both per IP, for good reason.
-- Anything that trades live should respect the 10 buys/s limit and stay on a single account.
+## What the public stream does and doesn't tell you
 
-The game's server source is public, but it has no license, so this repo implements everything
-independently and checks it against the live stream rather than copying code.
+You get the ball path (rounded to 0.1 px, sent 48 frames ahead early and 12 late), the price and
+cost at each broadcast, your own account, and the top-10 leaderboard. You don't get individual
+trades or who made them. Those live only in the server's private database, so the opponent
+models are fitted to aggregate order flow, which the quotes reveal exactly.
+
+## Playing nice
+
+It's one person's hobby server, and the points aren't money. The bot uses one account and one
+stream, stays under the 10 buys/s limit, caps what it spends per round, and never resets its
+points. Please keep it that way if you run it.
+
+The game's server code is public but unlicensed, so nothing here is copied from it. Everything
+is written from scratch and checked against the live game.

@@ -132,11 +132,21 @@ class LiveTrader:
     def _sender(self):
         sent: list[float] = []
         with httpx.Client(base_url=self.url, headers={"User-Agent": USER_AGENT}, timeout=5.0) as client:
+            # A cold connection (DNS + TLS) cost ~0.7 s on the first live buy: open it now, and
+            # touch it when idle so it's still open when the next buy is urgent.
+            last_used = 0.0
             while not self.stop.is_set():
+                if time.monotonic() - last_used > 15:
+                    try:
+                        client.get("/board")
+                    except httpx.HTTPError:
+                        pass
+                    last_used = time.monotonic()
                 try:
                     side, frame, quoted = self.orders.get(timeout=0.5)
                 except queue.Empty:
                     continue
+                last_used = time.monotonic()
                 now = time.monotonic()
                 sent = [t for t in sent if now - t < 1.0]
                 if len(sent) >= self.max_rate:
