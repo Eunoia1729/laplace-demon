@@ -85,10 +85,11 @@ def trader_id(data_dir: Path) -> str:
 
 class LiveTrader:
     def __init__(self, agent: Agent, data_dir: Path, name: str | None = None, base_url=BASE_URL, dry_run=False,
-                 max_rounds=None, min_points=3.0, max_spend_per_round=5.0, max_buys_per_second=8):
+                 max_rounds=None, min_points=3.0, max_spend_per_round=5.0, max_buys_per_second=8,
+                 spend_fraction=None):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
-        self.max_spend, self.max_rate = max_spend_per_round, max_buys_per_second
+        self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -209,10 +210,14 @@ class LiveTrader:
         # this round (the buy responses keep self.me current), or the quotes if that's higher.
         start = self.round_start_points if self.round_start_points is not None else points
         spent = max(self.spent, start - points)
+        # Bet sizing: the policy mostly buys underdogs at ~0.35 with a modest edge, where Kelly
+        # stakes ~17% of the bankroll a round. A fixed 3 points on a 10-20 point balance was about
+        # twice that, which shrinks the bankroll even with a real edge.
+        cap = self.max_spend if not self.spend_fraction else min(self.max_spend, self.spend_fraction * start)
         placed = []
         for side in sides:
             cost = c[side]
-            if points - cost < self.min_points or spent + cost > self.max_spend:
+            if points - cost < self.min_points or spent + cost > cap:
                 break
             spent += cost
             points -= cost

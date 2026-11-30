@@ -174,7 +174,8 @@ def cmd_trade(a):
     else:
         agent = InformedTrader(edge=a.edge, belief_noise=0.0, latency=0, burst=a.burst)
     trader = LiveTrader(agent, Path(a.data), name=a.name, dry_run=a.dry_run, max_rounds=a.rounds,
-                        min_points=a.min_points, max_spend_per_round=a.max_spend)
+                        min_points=a.min_points, max_spend_per_round=a.max_spend,
+                        spend_fraction=a.spend_fraction)
     try:
         trader.run()
     except KeyboardInterrupt:
@@ -242,6 +243,7 @@ def main(argv=None):
     p.add_argument("--policy", help="a trained policy .npy from `demon train` instead of the edge rule")
     p.add_argument("--min-points", type=float, default=3.0, help="never buy below this many points")
     p.add_argument("--max-spend", type=float, default=5.0, help="most points to spend in one round")
+    p.add_argument("--spend-fraction", type=float, help="also cap a round's spending at this fraction of the balance")
     p.set_defaults(fn=cmd_trade)
 
     a = ap.parse_args(argv)
