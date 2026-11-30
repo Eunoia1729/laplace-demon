@@ -21,7 +21,7 @@ import numpy as np
 from demon import market as mk
 from demon.board import DEFAULT_BOARD
 from demon.opponents import Agent, Population, View
-from demon.physics import Engine, predict_from_path
+from demon.physics import Engine, belief_tracked
 
 BUFFER_FRAMES = 12  # stream look-ahead in the final stretch, and how early betting closes
 EARLY_AHEAD_FRAMES = 48  # stream look-ahead before the final stretch
@@ -36,10 +36,11 @@ class BankRound:
     path: np.ndarray  # float[F, 2], rounded to 0.1 as streamed
     left: bool
     close_frame: int
-    belief: np.ndarray  # P(left) from the exact state at frames 0, BELIEF_EVERY, ...
+    belief: np.ndarray  # P(left) at frames 0, every, 2 * every, ...
+    every: int = BELIEF_EVERY
 
     def belief_at(self, frame: int) -> float:
-        return float(self.belief[min(len(self.belief) - 1, frame // BELIEF_EVERY)])
+        return float(self.belief[min(len(self.belief) - 1, frame // self.every)])
 
 
 class RoundBank:
@@ -72,19 +73,17 @@ class RoundBank:
         return cls(out)
 
     @classmethod
-    def from_logged(cls, rounds, engine: Engine | None = None, particles=128, seed=0, progress=None) -> "RoundBank":
-        """Real logged drops, with beliefs estimated from the rounded positions alone (no exact
-        state is known for these), for evaluating against the paths the server actually played."""
-        engine = engine or Engine()
-        rng = np.random.default_rng(seed)
+    def from_logged(cls, rounds, particles=64, every=2, seed=0, workers: int | None = None, progress=None) -> "RoundBank":
+        """Real logged drops, with beliefs from tracking the rounded positions (no exact state is
+        known for these; see physics.track), for evaluating against the paths the server played."""
+        seeds = np.random.SeedSequence(seed).spawn(len(rounds))
+        jobs = [(r.positions(), r.bucket == "left") for r in rounds]
         out = []
-        for i, r in enumerate(rounds):
-            path = r.positions()
-            at = np.arange(0, len(path), BELIEF_EVERY)
-            belief = np.array([predict_from_path(path[: f + 1], engine, n=particles, rng=rng) for f in at])
-            out.append(BankRound(path, r.bucket == "left", close_frame_of(path), belief))
-            if progress:
-                progress(i + 1, len(rounds))
+        with ProcessPoolExecutor(workers or os.cpu_count() or 1) as pool:
+            for r in pool.map(_logged_round, jobs, seeds, [particles] * len(jobs), [every] * len(jobs), chunksize=2):
+                out.append(r)
+                if progress:
+                    progress(len(out), len(jobs))
         return cls(out)
 
     def save(self, path: Path):
@@ -95,6 +94,7 @@ class RoundBank:
             close=np.array([r.close_frame for r in self.rounds]),
             path=np.concatenate([r.path for r in self.rounds]),
             belief=np.concatenate([r.belief for r in self.rounds]),
+            every=np.array([r.every for r in self.rounds]),
         )
 
     @classmethod
@@ -102,7 +102,15 @@ class RoundBank:
         z = np.load(path)
         paths = np.split(z["path"], np.cumsum(z["lens"])[:-1])
         beliefs = np.split(z["belief"], np.cumsum(z["blens"])[:-1])
-        return cls([BankRound(p, bool(l), int(c), b) for p, l, c, b in zip(paths, z["left"], z["close"], beliefs)])
+        every = z["every"] if "every" in z else np.full(len(paths), BELIEF_EVERY)
+        return cls([BankRound(p, bool(l), int(c), b, int(e))
+                    for p, l, c, b, e in zip(paths, z["left"], z["close"], beliefs, every)])
+
+
+def _logged_round(job, seed: np.random.SeedSequence, particles: int, every: int) -> BankRound:
+    path, left = job
+    belief = belief_tracked(path, np.arange(0, len(path), every), n=particles, rng=np.random.default_rng(seed))
+    return BankRound(path, left, close_frame_of(path), belief, every)
 
 
 def _bank_round(seed: np.random.SeedSequence, particles: int) -> BankRound:

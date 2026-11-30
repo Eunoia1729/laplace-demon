@@ -1,0 +1,256 @@
+"""Live trading on bouncemarket: track the ball, compute P(left), and buy when it beats the price.
+
+The trader reuses the simulator's strategy objects (opponents.Agent subclasses) unchanged: each
+stream message is turned into the same View the backtests use, and the agent's act() decides. So
+what runs live is exactly what was evaluated in the twin.
+
+One account, one stream. The stream is also recorded to data/raw like the logger does, every
+decision to data/live/decisions.jsonl and every buy (with the server's answer and round-trip
+time) to data/live/buys.jsonl. Guardrails: buys are paced under the server's 10/s limit, each
+round's spending is capped, and the trader stops buying (and never resets) once points drop
+below a floor.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import queue
+import random
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import httpx
+import numpy as np
+
+from demon import fast
+from demon.logger import BASE_URL, FULL_RETRY_SECONDS, USER_AGENT, RawWriter, iter_sse
+from demon.opponents import Agent, View
+from demon.physics import Engine, filtered_states
+
+log = logging.getLogger("demon.live")
+FPS = 60
+
+
+class Tracker:
+    """physics.track, one frame at a time, on the compiled kernel."""
+
+    def __init__(self, particles=2000, rng=None, edge_std=0.01, jitter=(1e-4, 1e-3)):
+        self.n, self.rng, self.edge_std, self.jitter = particles, rng or np.random.default_rng(), edge_std, jitter
+        self.engine = Engine()
+        self.path: list = []
+
+    def start(self, first):
+        self.s = np.zeros((self.n, 4))
+        self.s[:, 0] = first[0] + self.rng.uniform(-0.05, 0.05, self.n)
+        self.logw = np.zeros(self.n)
+        self.path = [first]
+
+    def observe(self, pos):
+        """The next frame's rounded position."""
+        self.path.append(pos)
+        landed = fast.advance(self.s, 1)
+        outside = np.maximum(np.abs(self.s[:, :2] - np.asarray(pos)) - 0.05, 0)
+        self.logw += -0.5 * np.sum(outside**2, axis=1) / self.edge_std**2
+        self.logw[landed] = -np.inf
+        best = np.where(landed, np.inf, outside.max(axis=1)).min()
+        if best > 0.02 or not np.isfinite(self.logw).any():  # lost track: re-seed locally
+            self.s = filtered_states(np.array(self.path), self.engine, self.n, self.rng)
+            self.logw[:] = 0
+            return
+        w = np.exp(self.logw - self.logw.max())
+        w /= w.sum()
+        if 1 / np.sum(w**2) < self.n / 2:
+            self.s = self.s[self.rng.choice(self.n, size=self.n, p=w)]
+            self.s[:, :2] += self.rng.normal(0, self.jitter[0], (self.n, 2))
+            self.s[:, 2:] += self.rng.normal(0, self.jitter[1], (self.n, 2))
+            self.logw[:] = 0
+
+    def belief(self, k=128) -> float:
+        w = np.exp(self.logw - self.logw.max())
+        pick = self.rng.choice(self.n, size=k, p=w / w.sum())
+        return fast.p_left(self.s[pick])
+
+
+def trader_id(data_dir: Path) -> str:
+    path = Path(data_dir) / "trader_id"
+    if path.exists():
+        return path.read_text().strip()
+    pid = str(uuid.uuid4())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(pid)
+    return pid
+
+
+class LiveTrader:
+    def __init__(self, agent: Agent, data_dir: Path, name: str | None = None, base_url=BASE_URL, dry_run=False,
+                 max_rounds=None, min_points=3.0, max_spend_per_round=5.0, max_buys_per_second=8):
+        self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
+        self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
+        self.max_spend, self.max_rate = max_spend_per_round, max_buys_per_second
+        self.pid = trader_id(self.data)
+        self.raw = RawWriter(self.data / "raw")
+        live = self.data / "live"
+        live.mkdir(parents=True, exist_ok=True)
+        self.decisions = open(live / "decisions.jsonl", "a", buffering=1)
+        self.buys_log = open(live / "buys.jsonl", "a", buffering=1)
+        self.orders: queue.Queue = queue.Queue()
+        self.me: dict = {}
+        self.rounds_done = 0
+        self.stop = threading.Event()
+        self.tracker = Tracker()
+        self._reset_round()
+
+    def _reset_round(self):
+        self.began = None
+        self.positions: dict[int, tuple] = {}
+        self.tracked_to = -1
+        self.history: list[float] = []
+        self.spent = 0.0
+        self.round_buys = 0
+        self.agent.reset(np.random.default_rng())
+        self.agent.name = "hero"
+
+    # ------------------------------------------------------------------ account
+
+    def claim_name(self, client: httpx.Client):
+        if not self.name or self.me.get("name") == self.name:
+            return
+        if self.me.get("name"):
+            log.info("already named %s; not renaming", self.me["name"])
+            return
+        r = client.post("/name", json={"player": self.pid, "name": self.name})
+        body = r.json()
+        if r.status_code != 200:
+            raise SystemExit(f"could not claim name {self.name!r}: {body.get('error', body)}")
+        self.me = body
+        log.info("claimed username %s", self.name)
+
+    # ------------------------------------------------------------------ order sender
+
+    def _sender(self):
+        sent: list[float] = []
+        with httpx.Client(base_url=self.url, headers={"User-Agent": USER_AGENT}, timeout=5.0) as client:
+            while not self.stop.is_set():
+                try:
+                    side, frame, quoted = self.orders.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                now = time.monotonic()
+                sent = [t for t in sent if now - t < 1.0]
+                if len(sent) >= self.max_rate:
+                    time.sleep(1.0 - (now - sent[0]))
+                t0 = time.monotonic()
+                try:
+                    r = client.post("/buy", json={"player": self.pid, "side": side, "frame": frame})
+                    body = r.json()
+                except (httpx.HTTPError, ValueError) as exc:
+                    r, body = None, {"error": repr(exc)}
+                rtt = (time.monotonic() - t0) * 1000
+                sent.append(time.monotonic())
+                ok = r is not None and r.status_code == 200
+                if ok:
+                    self.me = body
+                self.buys_log.write(json.dumps({"t": time.time(), "side": side, "frame": frame, "quoted": quoted,
+                                                "ok": ok, "rtt_ms": round(rtt, 1),
+                                                "error": None if ok else body.get("error"),
+                                                "points": self.me.get("points")}) + "\n")
+
+    # ------------------------------------------------------------------ stream handling
+
+    def on_game(self, g: dict, t: float):
+        if not g.get("dropping"):
+            if self.began is not None:
+                self._finish(g.get("last_bucket"))
+            return
+        began = t - g["frame"] / FPS
+        if self.began is not None and abs(began - self.began) > 5:
+            self._finish(None)
+        if self.began is None:
+            self.began = began
+        for i, p in enumerate(g.get("positions") or []):
+            self.positions[g["first_position"] + i] = tuple(p)
+        # Track every contiguous new frame we now have.
+        if self.tracked_to < 0 and 0 in self.positions:
+            self.tracker.start(self.positions[0])
+            self.tracked_to = 0
+        if self.tracked_to < 0:
+            return  # joined mid-drop: sit this round out
+        while self.tracked_to + 1 in self.positions:
+            self.tracked_to += 1
+            self.tracker.observe(self.positions[self.tracked_to])
+        if not g.get("betting_open"):
+            return
+        t0 = time.perf_counter()
+        belief = self.tracker.belief()
+        f = self.tracked_to
+        x, y = self.positions[f]
+        tx, ty = self.positions.get(g["frame"], (x, y))
+        p, c = g["prices"], g["costs"]
+        view = View(frame=g["frame"], frontier=f, x=x, y=y, true_x=tx, true_y=ty, belief=belief,
+                    price_left=p["left"], cost_left=c["left"], cost_right=c["right"], net=0, buyers=0,
+                    price_history=self.history)
+        sides = self.agent.act(view)
+        self.history.append(p["left"])
+        points = self.me.get("points", 0.0)
+        placed = []
+        for side in sides:
+            cost = c[side]
+            if points - cost < self.min_points or self.spent + cost > self.max_spend:
+                break
+            points -= cost
+            self.spent += cost
+            placed.append(side)
+            if not self.dry:
+                self.orders.put((side, g["frame"], cost))
+        self.round_buys += len(placed)
+        self.decisions.write(json.dumps({
+            "t": t, "frame": g["frame"], "frontier": f, "belief": round(belief, 4), "price_left": p["left"],
+            "cost_left": c["left"], "cost_right": c["right"], "wanted": sides, "placed": placed,
+            "think_ms": round((time.perf_counter() - t0) * 1000, 1), "dry": self.dry}) + "\n")
+
+    def _finish(self, bucket):
+        if self.began is not None:
+            self.rounds_done += 1
+            log.info("round %d landed %s: bought %d (%.2f spent); points %.2f",
+                     self.rounds_done, bucket, self.round_buys, self.spent, self.me.get("points", float("nan")))
+        self._reset_round()
+        if self.max_rounds and self.rounds_done >= self.max_rounds:
+            self.stop.set()
+
+    def run(self):
+        sender = threading.Thread(target=self._sender, daemon=True)
+        sender.start()
+        headers = {"User-Agent": USER_AGENT, "Accept": "text/event-stream"}
+        try:
+            with httpx.Client(base_url=self.url, headers=headers, timeout=httpx.Timeout(10.0, read=30.0)) as client:
+                while not self.stop.is_set():
+                    try:
+                        board = client.get("/board").json()
+                        self.raw.write({"t": time.time(), "mono": time.monotonic_ns(), "event": "_session",
+                                        "data": {"player": "trader", "base_url": self.url, "board": board}})
+                        with client.stream("GET", "/events", params={"player": self.pid}) as resp:
+                            if resp.status_code != 200:
+                                time.sleep(random.uniform(*FULL_RETRY_SECONDS))
+                                continue
+                            for event, data in iter_sse(resp.iter_lines()):
+                                t = time.time()
+                                payload = json.loads(data)
+                                self.raw.write({"t": t, "mono": time.monotonic_ns(), "event": event, "data": payload})
+                                if event == "me":
+                                    self.me = payload
+                                    if self.name and self.me.get("name") != self.name and not self.me.get("name"):
+                                        self.claim_name(client)
+                                elif event == "game":
+                                    self.on_game(payload, t)
+                                if self.stop.is_set():
+                                    break
+                    except (httpx.HTTPError, OSError) as exc:
+                        log.warning("stream dropped: %s; reconnecting", exc)
+                        self._reset_round()
+                        time.sleep(2)
+        finally:
+            self.stop.set()
+            sender.join(timeout=5)
+            self.raw.close()

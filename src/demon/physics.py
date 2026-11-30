@@ -230,6 +230,131 @@ def estimate_state(path: np.ndarray, params: Params = DEFAULT_PARAMS, max_window
     return np.array([x, y, vx, vy]), cov
 
 
+def track(path, at_frames, engine: Engine | None = None, particles=2000, rng=None,
+          edge_std=0.01, jitter=(1e-4, 1e-3)) -> dict[int, np.ndarray]:
+    """Particle filter over the whole observed path, from the drop onward.
+
+    Particles start at rest along the top, within the 0.1px rounding of the first position, and
+    are stepped one frame at a time with their own hidden nudges. Each frame they are weighted by
+    whether they round to the observed position: any point within the ±0.05px rounding box is
+    equally likely (a Gaussian around the rounded value would wrongly pull every particle to the
+    box's centre), with a soft edge of edge_std. They are resampled when the weights collapse,
+    with a tiny jitter (position px, velocity px/s) to keep them diverse. Because the path is
+    chaotic, the full history pins the state down far more tightly than a short window fit, and
+    every bounce's nudge gets inferred from the frames after it. Returns {frame: states[particles, 4]}
+    for the requested frames.
+    """
+    engine = engine or Engine()
+    rng = rng or np.random.default_rng()
+    path = np.asarray(path, dtype=np.float64)
+    want = set(int(f) for f in at_frames)
+    s = np.zeros((particles, 4))
+    s[:, 0] = path[0, 0] + rng.uniform(-0.05, 0.05, particles)
+    logw = np.zeros(particles)
+    out = {}
+    for f in range(len(path)):
+        if f > 0:
+            d = engine.run(*s.T, rng=rng, record=True, max_frames=2)
+            nxt = d.states[:, 1] if d.states.shape[1] > 1 else np.full_like(s, np.nan)
+            landed = np.isnan(nxt).any(axis=1)
+            s = np.where(landed[:, None], s, nxt)
+            outside = np.maximum(np.abs(s[:, :2] - path[f]) - 0.05, 0)
+            logw += -0.5 * np.sum(outside**2, axis=1) / edge_std**2
+            logw[landed] = -np.inf
+            # Lost track: no particle rounds to what was observed (an unlucky bounce). Re-seed from
+            # the local estimate around this frame rather than following a wrong trajectory.
+            best = np.where(landed, np.inf, outside.max(axis=1)).min()
+            if best > 0.02 or not np.isfinite(logw).any():
+                s = filtered_states(path[: f + 1], engine, particles, rng)
+                logw[:] = 0
+            w = np.exp(logw - logw.max())
+            w /= w.sum()
+            if 1 / np.sum(w**2) < particles / 2:
+                s = s[rng.choice(particles, size=particles, p=w)]
+                s[:, :2] += rng.normal(0, jitter[0], (particles, 2))
+                s[:, 2:] += rng.normal(0, jitter[1], (particles, 2))
+                logw[:] = 0
+        if f in want:
+            w = np.exp(logw - logw.max())
+            out[f] = s[rng.choice(particles, size=particles, p=w / w.sum())]
+    return out
+
+
+def belief_tracked(path, at_frames, engine: Engine | None = None, n=64, particles=2000, rng=None) -> np.ndarray:
+    """P(left) at each of at_frames, rolling n tracked particles forward to the floor, batched."""
+    engine = engine or Engine()
+    rng = rng or np.random.default_rng()
+    at = list(at_frames)
+    tracked = track(path, at, engine, particles, rng)
+    s = np.concatenate([tracked[f][rng.choice(particles, size=n, replace=False)] for f in at])
+    return engine.run(*s.T, rng=rng).left.reshape(len(at), n).mean(axis=1)
+
+
+def belief_from_path(path, at_frames, engine: Engine | None = None, n=64, rng=None) -> np.ndarray:
+    """predict_from_path at each of `at_frames` of one observed path, in one batched run.
+    Frame f's belief uses only path[: f + 1]."""
+    engine = engine or Engine()
+    rng = rng or np.random.default_rng()
+    path = np.asarray(path, dtype=np.float64)
+    at = np.asarray(at_frames)
+    fall = engine.run([path[0, 0]], [0.0], [0.0], [0.0], record=True, max_frames=len(path)).states[0]
+    m = min(len(fall), len(path))
+    off = np.flatnonzero(np.abs(fall[:m, :2] - path[:m]).max(axis=1) > 0.051)
+    free_until = off[0] if len(off) else m  # frames [0, free_until) are still explained by free fall
+    starts = []
+    for f in at:
+        if f < free_until:
+            s = np.zeros((n, 4))
+            s[:, 0] = path[0, 0] + rng.uniform(-0.05, 0.05, n)
+        else:
+            s = filtered_states(path[: f + 1], engine, n, rng)
+        starts.append(s)
+    s = np.concatenate(starts)
+    return engine.run(*s.T, rng=rng).left.reshape(len(at), n).mean(axis=1)
+
+
+def _is_free_flight(seg, tol=0.07) -> bool:
+    """Whether rounded positions seg (consecutive frames) are explained by flight with no bounce."""
+    steps = np.arange(len(seg)) * FRAME_STEPS
+    drop = DEFAULT_PARAMS.gravity * DT * DT * steps * (steps + 1) / 2
+    A = np.stack([np.ones(len(seg)), steps * DT], axis=1)
+    cx = np.linalg.lstsq(A, seg[:, 0], rcond=None)[0]
+    cy = np.linalg.lstsq(A, seg[:, 1] - drop, rcond=None)[0]
+    return max(np.abs(A @ cx - seg[:, 0]).max(), np.abs(A @ cy + drop - seg[:, 1]).max()) <= tol
+
+
+def filtered_states(path, engine: Engine, n, rng, oversample=4, max_back=30, min_window=4) -> np.ndarray:
+    """n samples of the ball's state at the last frame of an observed path.
+
+    If the trailing frames are clean free flight, sample around the fitted state. Otherwise a
+    bounce is in the way: fit at the last clean frame before it, simulate oversample * n copies
+    forward through the bounce with their own nudges, weight each by how well it reproduces the
+    observed (rounded) positions since, and resample.
+    """
+    f = len(path) - 1
+    for a in range(f, max(min_window - 2, f - max_back), -1):
+        if _is_free_flight(path[a - min_window + 1 : a + 1]):
+            break
+    else:
+        a = f  # no clean window nearby: fall back to the best fit we can get
+    state, cov = estimate_state(path[: a + 1], engine.params)
+    if a == f:
+        return state + rng.multivariate_normal(np.zeros(4), cov, n)
+    m, h = n * oversample, f - a
+    s = state + rng.multivariate_normal(np.zeros(4), cov, m)
+    d = engine.run(*s.T, rng=rng, record=True, max_frames=h + 1)
+    if d.states.shape[1] <= h:
+        return state + rng.multivariate_normal(np.zeros(4), cov, n)
+    end = d.states[:, h]
+    err = d.states[:, 1 : h + 1, :2] - path[a + 1 : f + 1]
+    logw = -0.5 * np.sum(err**2, axis=(1, 2)) / (2 * POSITION_NOISE) ** 2
+    logw[np.isnan(logw) | np.isnan(end).any(axis=1)] = -np.inf
+    if not np.isfinite(logw).any():
+        return state + rng.multivariate_normal(np.zeros(4), cov, n)
+    w = np.exp(logw - logw.max())
+    return end[rng.choice(m, size=n, p=w / w.sum())]
+
+
 def predict_from_path(path, engine: Engine | None = None, n=256, rng=None) -> float:
     """p_left given only the rounded positions seen so far (frame 0 onward, no gaps)."""
     engine = engine or Engine()

@@ -123,6 +123,64 @@ def cmd_eval(a):
     print(json.dumps(evaluate(hero, bank, pop, n=a.n, seed=a.seed, budget=a.budget), indent=2))
 
 
+def cmd_train(a):
+    """Train the ES policy on the first --train drops, then compare it with the edge rules on the
+    rest. The held-out drops are scored together with their mirror images, so a policy can't look
+    good by leaning towards whichever side happened to win more often in the test set."""
+    import numpy as np
+
+    from demon.opponents import InformedTrader, Population
+    from demon.policy import MLP, PolicyTrader, mirrored, train_es
+    from demon.sim import RoundBank, evaluate
+
+    bank = RoundBank.load(a.bank)
+    pop = Population.from_dict(json.loads(Path(a.population).read_text()))
+    train = RoundBank(bank.rounds[: a.train])
+    held = bank.rounds[a.train :]
+    test = RoundBank(held + [mirrored(r) for r in held])
+    start = time.time()
+
+    def show(g, n, ret):
+        if g % 20 == 0 or g == n:
+            print(f"  gen {g:3d}/{n}  mean train return {ret:+.3f}  ({time.time() - start:.0f}s)", flush=True)
+
+    net = train_es(train, pop, generations=a.generations, latency=a.latency, seed=a.seed, progress=show)
+    np.save(a.out, net.params)
+    print(f"saved {a.out}\nheld-out test: {len(held)} drops + mirror images, {a.n} rounds, latency {a.latency} frames")
+
+    def row(name, make):
+        r = evaluate(make, test, pop, n=a.n, seed=99, budget=10.0)
+        print(f"  {name:16s} {r['mean_pnl']:+.3f} ± {r['stderr']:.3f}/round  shares {r['shares_per_round']:.1f}  "
+              f"win {r['win_rate']:.0%}", flush=True)
+
+    row("ES policy", lambda: PolicyTrader(net, latency=a.latency))
+    row("untrained base", lambda: PolicyTrader(MLP(), latency=a.latency))
+    for edge in (0.1, 0.15, 0.2, 0.3):
+        row(f"edge rule {edge}", lambda: InformedTrader(edge=edge, belief_noise=0.0, latency=a.latency, burst=3))
+
+
+def cmd_trade(a):
+    from demon.live import LiveTrader
+    from demon.opponents import InformedTrader
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    if a.policy:
+        import numpy as np
+
+        from demon.policy import MLP, PolicyTrader
+
+        agent = PolicyTrader(MLP(params=np.load(a.policy)), latency=0)
+    else:
+        agent = InformedTrader(edge=a.edge, belief_noise=0.0, latency=0, burst=a.burst)
+    trader = LiveTrader(agent, Path(a.data), name=a.name, dry_run=a.dry_run, max_rounds=a.rounds,
+                        min_points=a.min_points, max_spend_per_round=a.max_spend)
+    try:
+        trader.run()
+    except KeyboardInterrupt:
+        print("stopped")
+
+
 def main(argv=None):
     from demon.logger import BASE_URL
 
@@ -163,6 +221,28 @@ def main(argv=None):
     p.add_argument("--budget", type=float, default=10.0)
     p.add_argument("--seed", type=int, default=0)
     p.set_defaults(fn=cmd_eval)
+
+    p = sub.add_parser("train", help="train the ES policy and test it on held-out drops")
+    p.add_argument("--bank", default="data/bank_logged.npz")
+    p.add_argument("--population", default="data/population_logged.json")
+    p.add_argument("--train", type=int, default=600, help="drops to train on; the rest are held out")
+    p.add_argument("--generations", type=int, default=120)
+    p.add_argument("--latency", type=int, default=12)
+    p.add_argument("-n", type=int, default=3000, help="test rounds per strategy")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--out", default="data/policy.npy")
+    p.set_defaults(fn=cmd_train)
+
+    p = sub.add_parser("trade", help="trade live (one account, one stream; also logs the stream)")
+    p.add_argument("--name", help="username to claim for the trading account")
+    p.add_argument("--dry-run", action="store_true", help="decide but don't buy")
+    p.add_argument("--rounds", type=int, help="stop after this many rounds")
+    p.add_argument("--edge", type=float, default=0.2)
+    p.add_argument("--burst", type=int, default=3)
+    p.add_argument("--policy", help="a trained policy .npy from `demon train` instead of the edge rule")
+    p.add_argument("--min-points", type=float, default=3.0, help="never buy below this many points")
+    p.add_argument("--max-spend", type=float, default=5.0, help="most points to spend in one round")
+    p.set_defaults(fn=cmd_trade)
 
     a = ap.parse_args(argv)
     a.fn(a)

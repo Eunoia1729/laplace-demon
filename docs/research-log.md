@@ -41,3 +41,20 @@ Entries: Observation → Hypothesis → Test → Result → Next.
 - **Test:** sweep edge and latency, 2000 rounds each, budget 10.
 - **Result:** at 3 f latency, edge 0.15 is best at +1.49 ± 0.08/round. That's close to the real leaders (+1.6–1.9), a good sanity check on the twin. Profit falls steeply with latency: at edge 0.15, 6 f gives +0.91, 10 f +0.46, 14 f +0.33. Higher edge thresholds partly offset latency (edge 0.25 at 14 f: +0.46). Measured from the user's machine: a warm request takes a median 136 ms ≈ 8 frames, so about 10–14 frames effective once stream delivery is included. Caveats: the hero's belief here comes from the exact state (optimistic vs rounded stream positions), and seed-to-seed variation is ~±0.3 at edge 0.1.
 - **Next:** (1) hosting near the server is worth roughly 3x profit; (2) measure belief from rounded positions (`RoundBank.from_logged`) to remove the exact-state optimism; (3) train an RL policy in `BounceEnv` against the fitted population and compare with edge 0.15–0.25.
+
+## 2026-11-29: Is our belief better than the market on real drops?
+
+- **Observation:** with beliefs from a 12-frame window fit, our forecast beat the market's price before 75% of the betting window but lost after it (Brier 0.061 vs 0.043 at 75–90%), and was underconfident late (said 0.6–0.8, ball went left 91%).
+- **Hypothesis:** (a) stale beliefs (stored every 6 frames); (b) a wrong nudge size; (c) bias in the window-fitted state, which chaos amplifies over the remaining bounces; (d) a look-ahead leak on reconnect.
+- **Test:** store beliefs every 2 frames; sweep nudge 0–0.005 and state-noise scale on 250 rounds; read the server's reconnect code; build a full-history particle filter (`physics.track`).
+- **Result:** (a) helped a little. (b) ruled out: Brier was flat in nudge. (d) ruled out: reconnects never get more than a normal page has. (c) confirmed: a first tracker with a Gaussian observation model *lost* the ball in 46/80 rounds (it pulled particles to the centre of the 0.1px rounding box over 60 frames of free fall). Using the uniform rounding-box likelihood cut that to 18/80, and adding local re-seeding when lost gave tracked beliefs that beat the market: Brier 0.140 vs 0.164 at 50–75% of the window, a tie at 75–90%, and still slightly behind at 90–100% (0.007 vs 0.005). Buying 1 share whenever tracked edge > 0.15, at real quoted costs, would have made +0.13 to +0.22/share through 75% of the window and +0.04 at the very end.
+- **Next:** reduce the remaining track losses (more particles, or jitter tied to nudge size).
+
+## 2026-11-30: ES policy, overfitting, and the first live run
+
+- **Observation:** an ES-trained MLP looked like +1.49/round on held-out real drops at 12 f vs +0.73 for the best edge rule, but it bought Right far more than Left.
+- **Hypothesis:** a spurious side preference; the held-out set happens to lean right (45.7% left).
+- **Test:** score it on mirror images of the held-out drops.
+- **Result:** confirmed. Mirrored, it scored +0.28, and on average below its own untrained base. The policy is now side-symmetric by construction (one network scores "buy this side" from that side's features), it trains on drops plus mirrors, and `demon train` always tests on held-out drops plus mirrors.
+- **Live (EunoiaBot, edge 0.2, burst 3, ≤3 points/round):** 8 rounds, 16 buys, all accepted. Points went 10.00 → 10.81 (+0.10/round). But fills averaged **+0.45 above the quoted cost**: from seeing a price to the server accepting the buy took 0.2–0.8 s (the first buy on a cold connection, ~0.7 s RTT), and other bots move the price within that window. The twin's 12-frame latency assumption understates real slippage.
+- **Next:** measure the stream's own delivery lag; model slippage from live fills and refit; keep the sender's connection warm; trade from a host near the server.
