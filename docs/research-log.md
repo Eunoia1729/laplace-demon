@@ -70,3 +70,11 @@ Entries: Observation → Hypothesis → Test → Result → Next.
 - **Update, 07:38:** even at 8% of the balance, the bot slid 12.33 → 7.64 over 15 rounds, with losses far above the quoted spend. **Cause:** longshot fills. In the last 8 minutes, buys quoted under 0.10 averaged 0.03 quoted vs **0.16 paid** (n=21), and every other price range paid ~0.1 over the quote. From home, by the time an order lands, the cheap side has already been bought up. The simulator doesn't reproduce this: its fills are far closer to the quote. Live trading stopped at 7.64 points.
 - **Net live result so far:** 10.00 → 7.64 over roughly 130 live rounds. The forecast beats the market's price live, but execution from a ~12-frame connection gives the edge away.
 - **Next:** (1) don't buy below ~0.15 quoted; (2) model fills from the live log (fill ≈ f(quote, delay, recent price change)) and retrain against it; (3) trade from a host near the server before trying again.
+
+## 2026-11-30: Calibrating fills, and a policy for the real delay
+
+- **Observation:** live fills cost more than the simulator predicted at 12 frames.
+- **Test:** compare live fill/quote by price bucket with the simulator at 12–60 frames of latency.
+- **Result:** live matches the simulator at **~36 frames** (0.6 s) below 0.6, e.g. quoted 0.21 → paid 0.32 live vs 0.30 at 36 f. Live per-share P&L over 472 buys: longshots under 0.15 lost (−0.025, won 4%), everything else was flat to slightly positive, +0.011 overall. Even at 36 f, though, the simulator says the old policy earns +0.95/round, so it still misses something; the likely culprit is adverse selection (real bots are better informed than our simulated ones when they disagree with us).
+- **Retrained** at 36 f with a 0.15 minimum price: +0.77 ± 0.10/round on held-out drops + mirrors, vs its untrained base +0.17 and the best edge rule +0.25. Given the simulator's optimism, the live expectation is much lower. It's now live with the 8%-of-balance cap.
+- **Hosting:** the game runs in Render's default region (Oregon). Google Cloud's always-free e2-micro in us-west1 is the cheapest close host ($0). See docs/deploy.md.
