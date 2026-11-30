@@ -107,7 +107,8 @@ class LiveTrader:
         self.positions: dict[int, tuple] = {}
         self.tracked_to = -1
         self.history: list[float] = []
-        self.spent = 0.0
+        self.spent = 0.0  # at quoted costs
+        self.round_start_points = self.me.get("points") if hasattr(self, "me") else None
         self.round_buys = 0
         self.agent.reset(np.random.default_rng())
         self.agent.name = "hero"
@@ -204,11 +205,16 @@ class LiveTrader:
         sides = self.agent.act(view)
         self.history.append(p["left"])
         points = self.me.get("points", 0.0)
+        # Fills can cost more than the quote, so count spending by what the account actually lost
+        # this round (the buy responses keep self.me current), or the quotes if that's higher.
+        start = self.round_start_points if self.round_start_points is not None else points
+        spent = max(self.spent, start - points)
         placed = []
         for side in sides:
             cost = c[side]
-            if points - cost < self.min_points or self.spent + cost > self.max_spend:
+            if points - cost < self.min_points or spent + cost > self.max_spend:
                 break
+            spent += cost
             points -= cost
             self.spent += cost
             placed.append(side)
@@ -250,6 +256,8 @@ class LiveTrader:
                                 self.raw.write({"t": t, "mono": time.monotonic_ns(), "event": event, "data": payload})
                                 if event == "me":
                                     self.me = payload
+                                    if self.round_buys == 0:  # e.g. last round's payout landing late
+                                        self.round_start_points = payload.get("points")
                                     if self.name and self.me.get("name") != self.name and not self.me.get("name"):
                                         self.claim_name(client)
                                 elif event == "game":
