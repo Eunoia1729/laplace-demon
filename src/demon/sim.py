@@ -28,6 +28,7 @@ EARLY_AHEAD_FRAMES = 48  # stream look-ahead before the final stretch
 FINAL_STRETCH_FRAMES = 90  # the last frames before close, when the stream sends every 6 frames
 EARLY_BROADCAST, LATE_BROADCAST = 36, 6  # frames between broadcasts, as observed on the stream
 MAX_BUYS_PER_SECOND = 10
+BATCH_FRAMES = mk.BATCH_FRAMES  # the market rule simulations use by default; 0 = continuous (before 30 Nov)
 BELIEF_EVERY = 6  # frames between Monte Carlo beliefs stored in the bank (the late broadcast cadence)
 
 
@@ -150,18 +151,25 @@ class RoundResult:
 
 
 def play(br: BankRound, agents: list[Agent], rng: np.random.Generator, budgets: dict | None = None,
-         decide_at=frozenset(), watch: str | None = None):
+         decide_at=frozenset(), watch: str | None = None, batch_frames: int | None = None):
     """Play one round of the market over a banked drop, frame by frame.
+
+    Buys reach the market `latency` frames after a trader decides. Under batch clearing (the
+    game's rule since 30 Nov 2026; batch_frames=0 gives the old continuous market) they wait for
+    their batch and clear together at one price per side, and nobody sees the new price until the
+    batch has cleared.
 
     A generator: at each frame in `decide_at` it yields (view, shares held, budget left) for the
     trader named `watch`, before anyone acts that frame, so an outside controller (the RL env) can
     queue that trader's orders. Returns the RoundResult (as StopIteration.value)."""
+    batch_frames = BATCH_FRAMES if batch_frames is None else batch_frames
     for a in agents:
         a.reset(rng)
     m = mk.Market()
     frames = len(br.path)
     net = np.zeros(frames, dtype=int)
-    pending: list[tuple[int, int, Agent, str]] = []  # (exec frame, order seq, agent, side)
+    pending: list[tuple[int, int, Agent, str]] = []  # (arrival frame, order seq, agent, side)
+    waiting: list[tuple[int, int, Agent, str]] = []  # arrived, waiting for their batch to clear
     seq = 0
     recent: dict[str, deque] = defaultdict(deque)
     buyers: set[str] = set()
@@ -169,25 +177,56 @@ def play(br: BankRound, agents: list[Agent], rng: np.random.Generator, budgets: 
     held: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     budgets = dict(budgets or {})
     history: list[float] = []
+
+    def fill(agent, side, cost, f):
+        m.net += 1 if side == "left" else -1
+        m.trades.append((f, agent.name, side, cost))
+        if not agent.house:
+            buyers.add(agent.name)
+            spent[agent.name] += cost
+            held[agent.name][0 if side == "left" else 1] += 1
+            if agent.name in budgets:
+                budgets[agent.name] -= cost
+
+    def clear(orders, f):
+        """Clear one batch at one price per side. Buyers who can't afford it are turned down,
+        and the price is worked out again without them."""
+        def price(os):
+            left = sum(1 for o in os if o[3] == "left")
+            return mk.batch_costs(m.net, left, len(os) - left)
+        c = price(orders)
+        left_over, room = [], dict(budgets)
+        for o in orders:
+            name, cost = o[2].name, c[o[3]]
+            if name in room:
+                if cost > room[name]:
+                    continue
+                room[name] -= cost
+            left_over.append(o)
+        if len(left_over) != len(orders):
+            c = price(left_over)
+        for _, _, agent, side in left_over:
+            fill(agent, side, c[side], f)
+
     for f in range(frames):
         if f < br.close_frame:
             due = sorted((o for o in pending if o[0] <= f), key=lambda o: o[:2])
             pending = [o for o in pending if o[0] > f]
-            for _, _, agent, side in due:
+            for o in due:
+                agent, side = o[2], o[3]
                 q = recent[agent.name]
                 while q and q[0] <= f - 60:
                     q.popleft()
-                cost = m.costs()[side]
-                if len(q) >= MAX_BUYS_PER_SECOND or (agent.name in budgets and cost > budgets[agent.name]):
+                if len(q) >= MAX_BUYS_PER_SECOND:
                     continue
                 q.append(f)
-                m.buy(side, f, agent.name)
-                if not agent.house:
-                    buyers.add(agent.name)
-                    spent[agent.name] += cost
-                    held[agent.name][0 if side == "left" else 1] += 1
-                    if agent.name in budgets:
-                        budgets[agent.name] -= cost
+                if batch_frames:
+                    waiting.append(o)
+                else:
+                    cost = m.costs()[side]
+                    if agent.name in budgets and cost > budgets[agent.name]:
+                        continue
+                    fill(agent, side, cost, f)
             frontier = min(frames - 1, f + lookahead(f, br.close_frame))
             p, c = m.prices(), m.costs()
             view = View(
@@ -200,9 +239,15 @@ def play(br: BankRound, agents: list[Agent], rng: np.random.Generator, budgets: 
                 yield view, held[watch], budgets.get(watch, math.inf)
             for agent in agents:
                 for side in agent.act(view):
-                    pending.append((f + agent.latency, seq, agent, side))
+                    if agent.latency == 0 and batch_frames:
+                        waiting.append((f, seq, agent, side))  # the house acts inside the server
+                    else:
+                        pending.append((f + agent.latency, seq, agent, side))
                     seq += 1
             history.append(p["left"])
+            if batch_frames and waiting and (f % batch_frames == batch_frames - 1 or f == br.close_frame - 1):
+                clear(sorted(waiting, key=lambda o: o[:2]), f)
+                waiting = []
         net[f] = m.net
     pnl = {name: held[name][0 if br.left else 1] - spent[name] for name in spent}
     return RoundResult(net=net, trades=m.trades, left=br.left, close_frame=br.close_frame, pnl=pnl)

@@ -171,6 +171,7 @@ class LiveTrader:
                     self.me = body
                 self.buys_log.write(json.dumps({"t": time.time(), "side": side, "frame": frame, "quoted": quoted,
                                                 "ok": ok, "rtt_ms": round(rtt, 1),
+                                                "price": body.get("price") if ok else None,
                                                 "error": None if ok else body.get("error"),
                                                 "points": self.me.get("points")}) + "\n")
 

@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from demon.opponents import HouseTrader, InformedTrader, Population
-from demon.sim import BounceEnv, RoundBank, evaluate, flow_stats, logged_stats, run_round, simulated_stats
+from demon.sim import BounceEnv, RoundBank, evaluate, flow_stats, logged_stats, play, run_round, simulated_stats
 
 
 @pytest.fixture(scope="module")
@@ -42,8 +42,14 @@ def test_house_steps_aside_for_players(bank):
 
 def test_rate_limit(bank):
     rng = np.random.default_rng(0)
-    spam = InformedTrader(name="spam", edge=-1, latency=0, period=1, burst=10)
-    res = run_round(bank.rounds[0], [spam], rng)
+    spam = InformedTrader(name="spam", edge=-1, latency=1, period=1, burst=10)
+    gen = play(bank.rounds[0], [spam], rng, batch_frames=0)  # continuous: trades stamped on arrival
+    res = None
+    while res is None:
+        try:
+            next(gen)
+        except StopIteration as done:
+            res = done.value
     frames = [t[0] for t in res.trades]
     assert all(sum(1 for g in frames if f - 60 < g <= f) <= 10 for f in frames)
 
@@ -66,3 +72,13 @@ def test_evaluate_and_env(bank):
         obs, reward, done, _, info = env.step(1 if steps == 0 else 0)
         steps += 1
     assert "result" in info and steps > 1
+
+
+def test_batch_shares_one_price(bank):
+    rng = np.random.default_rng(0)
+    crowd = [InformedTrader(name=f"p{i}", edge=-1, latency=1, period=1000, burst=2) for i in range(4)]
+    res = run_round(bank.rounds[0], crowd, rng)
+    by_frame = {}
+    for f, who, side, cost in res.trades:
+        by_frame.setdefault((f, side), set()).add(cost)
+    assert all(len(costs) == 1 for costs in by_frame.values())

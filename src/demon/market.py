@@ -67,6 +67,33 @@ def infer_net(price_left, cost_left, cost_right, previous: int | None = None, b:
     return min(cands, key=lambda n: abs(n - previous))
 
 
+BATCH_FRAMES = 6  # since 30 Nov 03:32 UTC buys clear in batches of 6 frames (0.1 s)
+
+
+def batch_costs(net: int, left: int, right: int, b: float = B) -> dict[str, float]:
+    """What each share in one batch is charged, given the net before the batch and how many
+    shares the batch buys on each side (the game's batch-clearing rule, from 30 Nov 2026).
+
+    Opposite buys cancel out at the standing price. The side with fewer buys (or both, if equal)
+    pays the standing price; the side with more pays the standing price for the matched shares
+    plus, for the excess, what those shares would cost bought one after another, averaged over
+    all its shares and rounded up to the cent.
+    """
+    standing_left = round(left_chance(net, b), 2)
+    standing = {"left": min(1.0, max(0.01, standing_left)), "right": min(1.0, max(0.01, round(1 - standing_left, 2)))}
+    if left == right:
+        return standing
+    more, fewer = ("left", "right") if left > right else ("right", "left")
+    shares, matched = max(left, right), min(left, right)
+    step = 1 if more == "left" else -1
+    cents = matched * round(standing[more] * 100)
+    n = net
+    for _ in range(shares - matched):
+        cents += round(costs(n, b)[more] * 100)
+        n += step
+    return {more: min(1.0, max(0.01, -(-cents // shares) / 100)), fewer: standing[fewer]}
+
+
 @dataclass
 class Market:
     """A live order book for one round, in simulation."""
