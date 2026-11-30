@@ -8,24 +8,27 @@ and everyone trades Left/Right shares on where it'll land. It plays as **EunoiaB
 
 Laplace's demon could predict the ball exactly. This one can't: the server nudges the ball by a
 tiny secret angle at every pin bounce, so the outcome is genuinely random until late in the drop.
-What you *can* compute is the probability, and the game's market is often slow to price it in.
-That gap is the whole strategy.
+What you *can* compute is the probability, and the market is often slow to price it in. The hard
+part turned out to be everything after that: getting a fair price when a crowd of other bots sees
+the same thing at the same moment.
 
 <p align="center">
-  <img src="docs/img/game-2026-11-30-0816.png" width="760" alt="bouncemarket as EunoiaBot sees it: the ball mid-drop, the market at 99% right, EunoiaBot holding 2 Right shares, its best-round card, and the leaderboard with eunoiabot at rank 692">
+  <img src="docs/img/game-2026-11-30-1449.png" width="760" alt="bouncemarket as EunoiaBot sees it: the ball near the top of the board, the market at 54% left, EunoiaBot's balance of 34.43, its best-round card, and the overall leaderboard with eunoiabot at rank 214">
 </p>
 
-<p align="center"><sub>The game as EunoiaBot sees it, 30 Nov 2026, 08:16. It holds 2 Right shares mid-drop;
-its row is highlighted on the overall leaderboard (rank 692 of the players with points).</sub></p>
+<p align="center"><sub>The game as EunoiaBot sees it on 30 Nov 2026: balance 34.43, rank 214 on the overall
+leaderboard, up from 5.68 points and rank ~700 earlier that day.</sub></p>
 
 ## How it works
 
-1. **Log** the game's public event stream and turn it into rounds (path, every quote, outcome).
-2. **Track** the ball with a particle filter from the first frame, and roll the particles forward
-   with random nudges to get P(left) at every moment.
-3. **Simulate** the market: the LMSR market maker, the server's house traders, and a population of
-   bots and humans fitted to the logged order flow.
-4. **Train** a policy in that simulator, test it on drops it hasn't seen, then **trade** live.
+1. **Log** the game's public event stream and turn it into rounds: the ball's path, every
+   price, the order flow hidden in them, and the outcome.
+2. **Track** the ball with a particle filter from the first frame, then roll the particles
+   forward with fresh random nudges to get P(left) at every moment.
+3. **Simulate** the market: the market maker and its batch clearing, the server's house traders,
+   and a crowd of bots and humans fitted to how the real market reacts to mispricings.
+4. **Train** a small policy in that simulator with evolution strategies, test it on drops it
+   hasn't seen (and their mirror images), and **trade** live from a free VM next to the game.
 
 ```
 src/demon/
@@ -33,13 +36,15 @@ src/demon/
   rounds.py     raw events -> rounds, with net order flow recovered from the quotes
   board.py      board geometry (matches GET /board)
   physics.py    vectorised physics engine, Monte Carlo beliefs, the particle-filter tracker
-  fast.py       numba versions of the hot loops, for live use (~14 ms per belief)
-  market.py     LMSR pricing (b = 7) and quote inversion
+  fast.py       numba versions of the hot loops, for live use (~8 ms per decision)
+  market.py     LMSR pricing (b = 7), batch clearing, quote inversion
   opponents.py  house traders, informed bots, snipers, noise and momentum traders
-  sim.py        round bank, frame-accurate market sim, backtests, population fitting, gym-style env
+  sim.py        round bank, frame-accurate market sim, backtests, population fitting
   policy.py     small MLP policy trained with evolution strategies
   live.py       the live trader
   cli.py        the `demon` command
+scripts/        leaderboard screenshot
+docs/           research log, deployment notes, images
 ```
 
 ## Usage
@@ -47,62 +52,65 @@ src/demon/
 ```bash
 python -m venv .venv && .venv/bin/pip install -e '.[dev]'
 
-demon log                         # record the stream (Ctrl-C to stop)
-demon rounds && demon stats       # build rounds, see market calibration and top-10 P&L
+demon log                                   # record the stream (Ctrl-C to stop)
+demon rounds --since <unix time>            # build rounds (e.g. only since a rule change)
+demon stats                                 # market calibration and top-10 P&L
 
-demon bank --from-logged -n 800   # track real logged drops -> data/bank_logged.npz
-demon fit --bank data/bank_logged.npz --out data/population_logged.json
-demon train --latency 12          # ES policy, tested on held-out drops + their mirror images
-demon eval --bank data/bank_logged.npz --population data/population_logged.json --edge 0.15
+demon bank --from-logged -n 400             # track the logged drops -> data/bank.npz
+demon fit --rounds data/rounds.jsonl --bank data/bank.npz --belief-bank data/bank.npz \
+          --out data/population.json        # fit the crowd, incl. its reaction to mispricings
+demon train --bank data/bank.npz --population data/population.json \
+            --latency 36 --min-cost 0.15    # ES policy vs edge rules on held-out drops
 
-demon trade --dry-run --rounds 5  # decide without buying
-demon trade --name EunoiaBot --policy data/policy.npy
+demon ping                                  # round trip to the game server
+demon trade --dry-run --policy data/policy.npy --rounds 5
+demon trade --name EunoiaBot --policy data/policy.npy --min-cost 0.15 --spend-fraction 0.08
 pytest
 ```
 
-Everything under `data/` stays local and out of git. To run the bot close to the game server
-(it's in Oregon), see [docs/deploy.md](docs/deploy.md).
+Everything under `data/` stays local and out of git. [docs/deploy.md](docs/deploy.md) covers
+running the bot on Google Cloud's free tier, in the same region as the game.
 
-## Results so far
+## Results
 
-From 810 rounds logged over three hours, and two live sessions.
+**The model matches the game.** The physics reproduces the streamed path to the 0.1 px rounding,
+every quote ever logged fits the market maker exactly, and betting closes 12 frames before the
+ball reaches the last row on every round. The tests check all of this against a captured stream.
 
-**The model matches the game.** The physics reproduces the streamed path to the 0.1 px rounding
-(the tests check it against a captured stream), every quote ever logged fits LMSR with b = 7
-exactly, and betting closes 12 frames before the ball reaches the last row on every round.
+**The forecast beats the market's price.** Under the current rules (353 drops), the tracker's
+Brier score beats the market's price in every phase of the drop: 0.149 vs 0.174 halfway through,
+0.013 vs 0.031 at the very end.
 
-**The forecast beats the market's price for most of the drop.** On real drops, tracked
-beliefs have a lower Brier score than the market's price over the first 75% of the betting
-window (0.140 vs 0.164 at 50–75%), tie at 75–90%, and lose slightly in the last 10%. Buying
-whenever our edge beat 0.15, at the quoted prices, would have made +0.13 to +0.22 per share.
+**Getting paid for it is the hard part.** Live, EunoiaBot pays about 0.30 more per share than the
+price it saw. Early in a drop the stream sends the path in chunks every 0.6 s, everyone's bots
+react to the same chunk, and since 30 Nov buys clear together every 0.1 s, so the fastest bots
+move the price before a slower order lands. The first policies lost money because of this even
+though their forecasts were right. The simulator only matched live results once its crowd was
+fitted to how the real market reacts to mispricings and EunoiaBot was modelled as trailing the
+fastest bots by about a chunk.
 
-**Speed matters as much as the forecast.** In the simulator, the best simple rule makes
-about +1.7 points a round at a 3-frame delay but +0.6 at the ~12 frames I get from home. The
-trained policy makes +1.71 a round at 12 frames on held-out drops, against +0.84 for the best rule.
+**Live, it now makes a small, steady profit.** The policy trained against that crowd buys rarely
+(under one share a round), one share at a time, mostly in the second half of the drop and only
+on big mispricings. Over its first ~650 live rounds it went from 5.68 to 34 points. Its buys won
+72% of the time against an average price of 0.656, about **+0.07 per traded round (t ≈ 2)**:
+small, and below the simulator's estimate, but the first result that's unlikely to be luck.
 
-**Live, it's been humbling.** Over its first ~200 live rounds EunoiaBot went 10.00 → 22.98 →
-7.64. The forecast still beats the market's price live, but my buys land about 0.6 s after the
-decision (it behaves like a 36-frame delay), and by then other bots have moved the price. Cheap
-longshots were the worst: quoted 0.03, paid about twice that, won 4% of the time. After
-calibrating the simulator to the live fills, skipping anything quoted under 0.15, retraining for
-the real delay and sizing bets at 8% of the balance, it climbed back from 7.64 to 13.70 over 70
-rounds. That's encouraging, but it's not enough rounds to prove an edge. The obvious next step
-is running it next to the game server in Oregon ([docs/deploy.md](docs/deploy.md)).
+<img src="docs/img/leaderboard-2026-11-30-1449.png" width="280" align="right" alt="The overall leaderboard with eunoiabot at rank 214 with 34.43 points">
 
-<img src="docs/img/leaderboard-2026-11-30-0816.png" width="300" align="right" alt="The overall leaderboard with eunoiabot at rank 692 with 12.59 points">
+The full story, including everything that didn't work (an overfit policy that liked one side,
+a tracker that lost the ball, a strategy that died when the rules changed mid-run), is in the
+[research log](docs/research-log.md).
 
-To get your own picture like the one on the right, `python scripts/leaderboard_shot.py` opens the
-game as the bot's account and saves the leaderboard (it only looks; it never buys).
-
-The full story, including the ideas that didn't work, is in [docs/research-log.md](docs/research-log.md).
+`python scripts/leaderboard_shot.py` takes a picture like the one on the right: it opens the
+game as the bot's account and saves the leaderboard. It only looks; it never buys.
 <br clear="right">
 
 ## What the public stream does and doesn't tell you
 
-You get the ball path (rounded to 0.1 px, sent 48 frames ahead early and 12 late), the price and
-cost at each broadcast, your own account, and the top-10 leaderboard. You don't get individual
-trades or who made them. Those live only in the server's private database, so the opponent
-models are fitted to aggregate order flow, which the quotes reveal exactly.
+You get the ball's path (rounded to 0.1 px, sent in chunks up to 48 frames ahead early and 12
+late), the price after each batch, your own account, and the top-10 leaderboard. You don't get
+individual trades or who made them; those exist only in the server's private database. So the
+crowd is fitted to aggregate order flow, which the prices reveal exactly.
 
 ## Playing nice
 

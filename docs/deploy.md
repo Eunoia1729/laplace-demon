@@ -26,7 +26,7 @@ for a few milliseconds per broadcast.
    (the game identifies players by it), so keep it private and don't commit it:
 
    ```bash
-   scp data/trader_id data/policy_lat36.npy server:~/laplace-demon/data/
+   scp data/trader_id data/policy.npy server:~/laplace-demon/data/
    ```
 
 3. Build and run with Docker, which restarts the bot if it crashes or the server reboots:
@@ -34,7 +34,7 @@ for a few milliseconds per broadcast.
    ```bash
    docker build -t laplace-demon .
    docker run -d --name eunoiabot --restart unless-stopped -v $PWD/data:/app/data laplace-demon \
-       trade --name EunoiaBot --policy data/policy_lat36.npy --spend-fraction 0.08
+       trade --name EunoiaBot --policy data/policy.npy --min-cost 0.15 --spend-fraction 0.08
    docker logs -f eunoiabot
    ```
 
@@ -61,7 +61,7 @@ access to GitHub, and the bot runs as a systemd service that restarts on failure
 User=<you>
 WorkingDirectory=/home/<you>/laplace-demon
 ExecStart=/home/<you>/laplace-demon/.venv/bin/demon --data data trade --name EunoiaBot \
-    --policy data/policy_lat36.npy --min-cost 0.15 --spend-fraction 0.08 --max-spend 3 --min-points 3
+    --policy data/policy.npy --min-cost 0.15 --spend-fraction 0.08 --max-spend 3 --min-points 3
 Restart=on-failure
 RestartSec=10
 ```
