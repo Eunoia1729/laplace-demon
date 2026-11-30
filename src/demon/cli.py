@@ -182,7 +182,7 @@ def cmd_trade(a):
         agent = InformedTrader(edge=a.edge, belief_noise=0.0, latency=0, burst=a.burst, min_cost=a.min_cost)
     trader = LiveTrader(agent, Path(a.data), name=a.name, dry_run=a.dry_run, max_rounds=a.rounds,
                         min_points=a.min_points, max_spend_per_round=a.max_spend,
-                        spend_fraction=a.spend_fraction)
+                        spend_fraction=a.spend_fraction, min_depth=a.min_depth, size=a.size)
     try:
         trader.run()
     except KeyboardInterrupt:
@@ -279,6 +279,9 @@ def main(argv=None):
     p.add_argument("--max-spend", type=float, default=5.0, help="most points to spend in one round")
     p.add_argument("--spend-fraction", type=float, help="also cap a round's spending at this fraction of the balance")
     p.add_argument("--min-cost", type=float, default=0.15, help="never buy a side quoted below this")
+    p.add_argument("--min-depth", type=float, default=0.0,
+                   help="only trade once the ball is this deep, as a fraction of the last pin row's height")
+    p.add_argument("--size", type=int, default=1, help="shares per share the strategy asks for")
     p.set_defaults(fn=cmd_trade)
 
     p = sub.add_parser("ping", help="measure the warm round trip to the game server")

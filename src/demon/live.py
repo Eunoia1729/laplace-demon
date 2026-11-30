@@ -86,10 +86,13 @@ def trader_id(data_dir: Path) -> str:
 class LiveTrader:
     def __init__(self, agent: Agent, data_dir: Path, name: str | None = None, base_url=BASE_URL, dry_run=False,
                  max_rounds=None, min_points=3.0, max_spend_per_round=5.0, max_buys_per_second=8,
-                 spend_fraction=None):
+                 spend_fraction=None, min_depth=0.0, size=1):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
+        # Live, buys made before the ball is this deep (as a fraction of the last pin row's height)
+        # mostly landed in crowded batches and lost; late ones made most of the profit.
+        self.min_depth, self.size = min_depth, size
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -210,6 +213,9 @@ class LiveTrader:
                     price_left=p["left"], cost_left=c["left"], cost_right=c["right"], net=0, buyers=0,
                     price_history=self.history)
         sides = self.agent.act(view)
+        if y < self.min_depth * self.tracker.engine.board.last_row_y:
+            sides = []
+        sides = [s for s in sides for _ in range(self.size)]
         self.history.append(p["left"])
         points = self.me.get("points", 0.0)
         # Fills can cost more than the quote, so count spending by what the account actually lost
