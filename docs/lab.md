@@ -27,7 +27,8 @@ profit rather than for survival, and compounds as it grows.
 ## Method
 
 Hill climbing: one change at a time against the current best ("champion"), each run for 150+
-rounds or until it's clearly worse. Every run goes in the ledger below and the research log.
+rounds or until it's clearly worse. 200 rounds only pin P10 down to about ±0.45, so runs are also
+compared per decision against EunoiaBot over the same rounds (`gap_check`), which is much sharper. Every run goes in the ledger below and the research log.
 Ideas are screened offline first on the recorded stream where possible.
 
 ## Ledger
@@ -39,4 +40,5 @@ Ideas are screened offline first on the recorded stream where possible.
 | E1b | E1 with the shares sent together | same | 153 | −0.46 | **the fade doesn't pay**: 171 shares at −0.04 (replay said +0.13). We land in the very next batch (39 of 43), but so do many other faders: the reversal batch pushes our side from 0.28 to 0.62 and we pay the average, 0.42 |
 | E2 | EunoiaBot's proven main strategy, sized hard: 50% of balance a round | `--size 3 --spend-fraction 0.5 --max-spend 100` | 203 | **+1.51 ± 0.41** | **champion; M2 reached.** 10 → 40.7, +0.155/share, #8 on the hourly board (30.7 vs 63 for #5) |
 | E3 | E2, trading from depth 0.6 instead of 0.75 | `--min-depth 0.6` | 202 | +0.39 ± 0.49 | rejected: more shares (248) but +0.03/share against E2's +0.16; 40.7 → 48.6 |
-| E4 | E2 + 6 shares when forecast − quote ≥ 0.5 (EunoiaBot's live decisions: +0.18 to +0.22/share there, +0.02 at 0.3–0.4) | `--big-gap 0.5 --big-size 6` | running | | |
+| E4 | E2 + 6 shares when forecast − quote ≥ 0.5 (EunoiaBot's live decisions: +0.18 to +0.22/share there, +0.02 at 0.3–0.4) | `--big-gap 0.5 --big-size 6` | 203 | +0.77 ± 0.46 | not better overall, but the big bets held up: 14 big-gap decisions at 5.8 shares made +0.12/share (EunoiaBot, same rounds, 3 shares: +0.10). The small-gap trades were the weak part (+0.01). Also found: running the same policy, EunoiaLab and EunoiaBot join the same batches and raise each other's price |
+| E5 | 1 share on small gaps, 10 on gaps ≥ 0.5, up to 10 buys/s | `--size 1 --big-gap 0.5 --big-size 10 --max-rate 10` | running | | profit from the big mispricings; 1 share barely touches EunoiaBot's batches |
