@@ -182,3 +182,5 @@ Two offline checks over EunoiaBot's and EunoiaLab's decisions since about 07:00 
 ## EunoiaBot takes the 10-share big-gap buys (2026-12-01 21:54 UTC)
 
 Promoted from EunoiaLab (E5, E7): EunoiaBot now buys 10 shares when its forecast beats the quote by 0.5 or more, 3 otherwise (`--big-gap 0.5 --big-size 10 --max-rate 10`, and `--max-spend 15` so 10 shares at ~0.7 fit in a round). On EunoiaLab, 10 shares at those gaps made the same per share as EunoiaBot's 3 (+0.15), so about 1.5 points a decision instead of 0.5; at ~26 such decisions per 300 rounds that should add ~+0.7 points per 10 rounds. EunoiaLab moved to big gaps at depth 0.5–0.75 only, so the two accounts no longer buy in the same batches.
+
+First 345 rounds after the promotion (to 2026-12-02 ~23:10 UTC): EunoiaBot +87.1 points, P10 +2.52 ± 0.53 (about +1.2 before), +0.167/share over 522 shares; 10-share buys at gap ≥ 0.5 made +0.15 to +0.17/share, same as at 3. Hourly #4 (67.7), overall #30 at 758 points.
