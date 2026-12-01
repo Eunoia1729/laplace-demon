@@ -119,9 +119,10 @@ crowd is fitted to aggregate order flow, which the prices reveal exactly.
 
 ## Playing nice
 
-It's one person's hobby server, and the points aren't money. The bot uses one account and one
-stream, stays under the 10 buys/s limit, caps what it spends per round, and never resets its
-points. Please keep it that way if you run it.
+It's one person's hobby server, and the points aren't money. EunoiaBot runs the settings that
+have proven themselves; a second account, **EunoiaLab**, tries new ideas first (it's how the
+batch-fading experiment runs). Each uses one stream, stays under the 10 buys/s limit, caps what it
+spends per round, and never resets its points. Please keep it that way if you run it.
 
 The game's server code is public but unlicensed, so nothing here is copied from it. Everything
 is written from scratch and checked against the live game.

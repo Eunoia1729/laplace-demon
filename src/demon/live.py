@@ -86,7 +86,8 @@ def trader_id(data_dir: Path) -> str:
 class LiveTrader:
     def __init__(self, agent: Agent, data_dir: Path, name: str | None = None, base_url=BASE_URL, dry_run=False,
                  max_rounds=None, min_points=3.0, max_spend_per_round=5.0, max_buys_per_second=8,
-                 spend_fraction=None, min_depth=0.0, size=1, fade_size=0, fade_min=10, fade_max_spend=2.0):
+                 spend_fraction=None, min_depth=0.0, size=1, fade_size=0, fade_min=10, fade_max_spend=2.0,
+                 fade_only=False):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -97,6 +98,7 @@ class LiveTrader:
         # sides won 54-73% against post-batch prices of 0.64-0.88 on 1 Dec), so right after one,
         # buy `fade_size` shares of the other side, spending at most `fade_max_spend` a round.
         self.fade_size, self.fade_min, self.fade_max_spend = fade_size, fade_min, fade_max_spend
+        self.fade_only = fade_only  # run only the fade (for a test account)
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -240,7 +242,7 @@ class LiveTrader:
                     price_left=p["left"], cost_left=c["left"], cost_right=c["right"], net=0, buyers=0,
                     price_history=self.history)
         sides = self.agent.act(view)
-        if y < self.min_depth * self.tracker.engine.board.last_row_y:
+        if self.fade_only or y < self.min_depth * self.tracker.engine.board.last_row_y:
             sides = []
         sides = [s for s in sides for _ in range(self.size)]
         self.history.append(p["left"])
