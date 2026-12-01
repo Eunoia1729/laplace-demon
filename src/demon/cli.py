@@ -188,7 +188,8 @@ def cmd_trade(a):
                         min_points=a.min_points, max_spend_per_round=a.max_spend,
                         spend_fraction=a.spend_fraction, min_depth=a.min_depth, size=a.size,
                         fade_size=a.fade_size, fade_min=a.fade_min, fade_max_spend=a.fade_max_spend,
-                        fade_only=a.fade_only)
+                        fade_only=a.fade_only, fade_min_price=a.fade_min_price,
+                        fade_spend_fraction=a.fade_spend_fraction)
     try:
         trader.run()
     except KeyboardInterrupt:
@@ -294,6 +295,8 @@ def main(argv=None):
     p.add_argument("--fade-min", type=int, default=10, help="crowd shares in one batch that count as crowded")
     p.add_argument("--fade-max-spend", type=float, default=2.0, help="most points to spend fading in one round")
     p.add_argument("--fade-only", action="store_true", help="trade only the fade (for a test account)")
+    p.add_argument("--fade-min-price", type=float, default=0.0, help="fade only if the crowd's side is now at least this price")
+    p.add_argument("--fade-spend-fraction", type=float, help="fade cap per round as a fraction of points (overrides --fade-max-spend)")
     p.set_defaults(fn=cmd_trade)
 
     p = sub.add_parser("ping", help="measure the warm round trip to the game server")

@@ -87,7 +87,7 @@ class LiveTrader:
     def __init__(self, agent: Agent, data_dir: Path, name: str | None = None, base_url=BASE_URL, dry_run=False,
                  max_rounds=None, min_points=3.0, max_spend_per_round=5.0, max_buys_per_second=8,
                  spend_fraction=None, min_depth=0.0, size=1, fade_size=0, fade_min=10, fade_max_spend=2.0,
-                 fade_only=False):
+                 fade_only=False, fade_min_price=0.0, fade_spend_fraction=None):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -99,6 +99,10 @@ class LiveTrader:
         # buy `fade_size` shares of the other side, spending at most `fade_max_spend` a round.
         self.fade_size, self.fade_min, self.fade_max_spend = fade_size, fade_min, fade_max_spend
         self.fade_only = fade_only  # run only the fade (for a test account)
+        # Only fade when the crowd pushed its side to at least this price: below ~0.6 there was no
+        # overshoot to take (1 Dec: +0.14/share with the filter, +0.09 without, out of sample).
+        self.fade_min_price = fade_min_price
+        self.fade_spend_fraction = fade_spend_fraction  # per-round fade cap as a share of points
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -290,12 +294,15 @@ class LiveTrader:
         crowd = abs(move) - sum(n for _, s, n in self.recent if s == up)  # our own shares aren't crowd
         if crowd < self.fade_min:
             return
+        if (pl if up == "left" else 1 - pl) < self.fade_min_price:
+            return
         side = "right" if up == "left" else "left"
         cost = cr if side == "right" else cl
         points = self.me.get("points", 0.0)
+        cap = self.fade_max_spend if self.fade_spend_fraction is None else self.fade_spend_fraction * points
         placed = []
         for _ in range(self.fade_size):
-            if points - cost < self.min_points or self.fade_spent + cost > self.fade_max_spend:
+            if points - cost < self.min_points or self.fade_spent + cost > cap:
                 break
             self.fade_spent += cost
             points -= cost
