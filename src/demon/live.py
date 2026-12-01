@@ -12,6 +12,7 @@ below a floor.
 """
 from __future__ import annotations
 
+import collections
 import json
 import logging
 import queue
@@ -98,6 +99,8 @@ class LiveTrader:
         self.decisions = open(live / "decisions.jsonl", "a", buffering=1)
         self.buys_log = open(live / "buys.jsonl", "a", buffering=1)
         self.orders: queue.Queue = queue.Queue()
+        self.sent: collections.deque = collections.deque()  # send times, for the rate limit
+        self.rate_lock = threading.Lock()
         self.me: dict = {}
         self.rounds_done = 0
         self.stop = threading.Event()
@@ -139,7 +142,12 @@ class LiveTrader:
     # ------------------------------------------------------------------ order sender
 
     def _sender(self):
-        sent: list[float] = []
+        """One of several order senders, each with its own warm connection.
+
+        The server answers a buy only when its 0.1 s batch clears, so a single connection sending
+        k shares one after another puts share 2 in the next batch, alone, paying its own price
+        move. With a sender per share they all go out at once and join the same batch.
+        """
         with httpx.Client(base_url=self.url, headers={"User-Agent": USER_AGENT}, timeout=5.0) as client:
             # A cold connection (DNS + TLS) cost ~0.7 s on the first live buy: open it now, and
             # touch it when idle so it's still open when the next buy is urgent.
@@ -156,10 +164,14 @@ class LiveTrader:
                 except queue.Empty:
                     continue
                 last_used = time.monotonic()
-                now = time.monotonic()
-                sent = [t for t in sent if now - t < 1.0]
-                if len(sent) >= self.max_rate:
-                    time.sleep(1.0 - (now - sent[0]))
+                with self.rate_lock:  # all senders together stay under the per-player limit
+                    now = time.monotonic()
+                    while self.sent and now - self.sent[0] >= 1.0:
+                        self.sent.popleft()
+                    if len(self.sent) >= self.max_rate:
+                        time.sleep(1.0 - (now - self.sent[0]))
+                        self.sent.popleft()
+                    self.sent.append(time.monotonic())
                 t0 = time.monotonic()
                 try:
                     r = client.post("/buy", json={"player": self.pid, "side": side, "frame": frame})
@@ -167,7 +179,6 @@ class LiveTrader:
                 except (httpx.HTTPError, ValueError) as exc:
                     r, body = None, {"error": repr(exc)}
                 rtt = (time.monotonic() - t0) * 1000
-                sent.append(time.monotonic())
                 ok = r is not None and r.status_code == 200
                 if ok:
                     self.me = body
@@ -254,8 +265,9 @@ class LiveTrader:
             self.stop.set()
 
     def run(self):
-        sender = threading.Thread(target=self._sender, daemon=True)
-        sender.start()
+        senders = [threading.Thread(target=self._sender, daemon=True) for _ in range(max(1, self.size))]
+        for sender in senders:
+            sender.start()
         headers = {"User-Agent": USER_AGENT, "Accept": "text/event-stream"}
         try:
             with httpx.Client(base_url=self.url, headers=headers, timeout=httpx.Timeout(10.0, read=30.0)) as client:
@@ -289,5 +301,6 @@ class LiveTrader:
                         time.sleep(2)
         finally:
             self.stop.set()
-            sender.join(timeout=5)
+            for sender in senders:
+                sender.join(timeout=5)
             self.raw.close()

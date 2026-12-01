@@ -133,3 +133,19 @@ Entries: Observation → Hypothesis → Test → Result → Next.
 - **Live, first 115 rounds with the faster tracker:** orders leave **18 ms** after the chunk (was 59), fills are **+0.30 over the quote** on 40 buys (was +0.42), and points went 133.17 → 140.31. A small sample, but the right direction.
 - **Refitting the crowd** to the last 10 hours (2,699 rounds, 600 tracked): a single 12-iteration fit looked good (distance 193) but was a lucky draw; re-scored on 1,200 simulated rounds it was *worse* than the old model (335 vs 296). A longer fit seeded from the old model, 200 rounds per candidate, came out at 263: more noise traders (0.3 → 2.1 a round) and bigger sniper bursts (3 → 4).
 - **Retraining** against that crowd, with the depth gate now part of the policy so training matches live: on 200 held-out drops + mirrors the new policy makes +0.078 ± 0.013/round, the live one +0.081 ± 0.015. No gain, so the live policy stays. It holds up against the busier crowd, which is the useful part.
+
+## 2026-12-01: Which batch we land in, and why size should now pay
+
+- **Observation:** after the speed fix, orders leave 19 ms after a chunk arrives. Is that fast enough to be in the same batch as the fast bots?
+- **Test:** the stream's `price` event comes once per trading batch, with its frame and new costs. Matched each of 234 live buys (since 21:46 UTC) to the batch it cleared in.
+- **Result:** **85% of our buys land in the first trading batch after the chunk**, with the fast bots. In those batches the price goes from 0.41 to 0.91 on average and everyone on that side pays the batch's average, 0.71 for us. The +0.3 "premium" is the crowd's shared price, not lateness. Cutting more milliseconds won't change it.
+- **Size counterfactual:** rebuilt each batch from the quotes either side of it (LMSR inversion + the batch-clearing rule; 64% of buys reproduce our paid price within 0.02, and only those are used), then re-cleared it with extra shares of ours. The crowd alongside us is large (median 22 shares, p90 34), so our extra shares barely move the average:
+
+  | crowd in our batch | buys | won | 1 share | 2 | 3 | 5 |
+  |---|---|---|---|---|---|---|
+  | 0–2 shares | 6 | 50% | −2.2 | −4.4 | −6.7 | −11.7 |
+  | 3–9 | 11 | 82% | +2.7 | +5.1 | +7.1 | +10.5 |
+  | 10+ | 117 | 85% | +15.5 | +28.8 | +40.3 | +57.9 |
+
+- **Why the earlier 2-share test lost:** the sender sent shares one at a time, and the server answers only when the batch clears, so share 2 always went into the *next* batch, usually alone, paying its own move. Fix: one warm connection per share, all sent at once.
+- **Next:** live test with 3 shares per buy sent in parallel and the per-round cap raised from 3 to 8 points (8% of balance and the 30-point floor unchanged). Check that a decision's shares all clear at one price.
