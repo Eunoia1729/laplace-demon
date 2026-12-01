@@ -158,3 +158,11 @@ Entries: Observation → Hypothesis → Test → Result → Next.
 - **Result:** there's little to take early. With no gate the policy adds only 29 decisions below depth 0.6 (≈ +6) and 49 at 0.6–0.75 (≈ +12, within noise). Edge rules find more early trades but they're worth ~0 (edge 0.2: +15 ± 13 below 0.6) and *lose* at 0.6–0.75 (−21 and −10). Early mispricings are rare and the fast bots price them first.
 - **Kept the 0.75 gate.** The ceiling for what the public stream lets us see looks like ~20–40 points an hour; the hourly top 5 needs ~70–280.
 - **Next:** 5 shares a decision instead of 3 (from 262.25 points). The sender now skips a share that would break the rate limit instead of delaying it into a later batch alone.
+
+## 2026-12-01: Fading crowded batches, live
+
+- **Hypothesis:** batches where the crowd buys 10+ shares overshoot (on 4 h of stream, the bought side won 54–73% against post-batch prices of 0.64–0.88), so buying the other side right after should pay; the replay, pricing our order into the next batch with everyone else's flow, said +0.10 to +0.14 a share.
+- **Live:** 38 one-share fades on EunoiaBot made −0.008/share; on EunoiaLab, 171 shares (5 per fade, crowd's side ≥ 0.6) made **−0.041/share**. (A first EunoiaLab run was void: a bug sent each fade's shares one at a time into later batches.)
+- **Why:** we do get into the very next batch (39 of 43 fades), but so does a crowd of other faders. The reversal batch overshoots the other way (e.g. 0.28 → 0.62 for our side, which then drifts back to 0.48), and we pay its average. Whatever overshoot exists is already being taken at a fair price.
+- **Lesson:** the replay overstated the main strategy by ~0.06/share and the fade by ~0.15. Offline screens need an edge bigger than that to mean anything.
+- **Next:** EunoiaLab runs the proven main strategy with aggressive sizing as a baseline (docs/lab.md), and new ideas go on top one at a time.
