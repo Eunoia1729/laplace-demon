@@ -340,7 +340,9 @@ class LiveTrader:
             self.stop.set()
 
     def run(self):
-        senders = [threading.Thread(target=self._sender, daemon=True) for _ in range(max(1, self.size))]
+        # One sender per share a decision can place, so they all go out at once (see _sender).
+        senders = [threading.Thread(target=self._sender, daemon=True)
+                   for _ in range(max(1, self.size, self.fade_size))]
         for sender in senders:
             sender.start()
         headers = {"User-Agent": USER_AGENT, "Accept": "text/event-stream"}
