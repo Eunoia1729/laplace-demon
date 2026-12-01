@@ -319,7 +319,7 @@ class LiveTrader:
 
     def _maybe_reset(self, client: httpx.Client):
         shares = self.me.get("shares") or {}
-        if (not self.auto_reset or self.dry or self.me.get("points", 99) >= self.min_points
+        if (not self.auto_reset or self.dry or self.me.get("points", 99) >= self.min_points + 1  # can't trade below this
                 or any(shares.values()) or time.monotonic() - self.last_reset_try < 60):
             return
         self.last_reset_try = time.monotonic()
