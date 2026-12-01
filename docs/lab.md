@@ -35,4 +35,5 @@ Ideas are screened offline first on the recorded stream where possible.
 | # | idea | settings | rounds | P10 | verdict |
 |---|---|---|---|---|---|
 | E0 | fade any crowd of 10+, 1 share | `--fade-min 10 --fade-size 1` | 11 | — | replaced quickly by E1 |
-| E1 | fade, crowd's side ≥ 0.6, 5 shares, 15% of balance | `--fade-min-price 0.6 --fade-size 5 --fade-spend-fraction 0.15` | running | | |
+| E1 | fade, crowd's side ≥ 0.6, 5 shares, 15% of balance | `--fade-min-price 0.6 --fade-size 5 --fade-spend-fraction 0.15` | 152 | −0.56 | invalid: a bug sent the 5 shares one at a time, each into a later batch (paid 0.29–0.57 on a 0.13 quote); 10.5 → 2.0 |
+| E1b | E1 with the shares sent together | same | running | | |
