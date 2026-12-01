@@ -47,3 +47,11 @@ Ideas are screened offline first on the recorded stream where possible.
 | E8 | E5 + 4 shares on gaps 0.4–0.5 (E6's 10 there cost too much in price) | `--mid-gap 0.4 --mid-size 4` | 342 | +1.33 ± 0.54 | no better; back to E5. 156.8 → 210.0 (#50 overall, hourly #6 with 47.3 vs 53 for #5). 4 shares at gap 0.40–0.45: −0.022/share (n=28; EunoiaBot +0.06 at 3), at 0.45–0.5: +0.178 (n=10) |
 | E5' | E5 settings as the standing config | `--size 1 --big-gap 0.5 --big-size 10` | ~1100 | — | three runs at +1.33 to +1.44 say the size tweaks have plateaued; 210 → 263.6 |
 | E9 | E5 + **override**: buy 10 on any gap ≥ 0.5 even when the policy declines or the quote is under min-cost. Mining 2,081 first gap crossings of EunoiaBot's rounds: a quarter of the ≥ 0.5 crossings were skipped, and those looked better (declined +0.26/share, quote < 0.15 +0.31, est.) than the ones taken (+0.16) | `--big-override` | running | | |
+
+## Queue (hypotheses, from betting and auction theory)
+
+- **Don't let a learned filter veto a big mispricing (E9).** The policy and the 0.15 floor were fitted to the average decision; at gaps of 0.5 or more the simple edge rule should win. Offline: +0.26 to +0.31/share on the skipped ones.
+- **Strong evidence, earlier entry (E10).** In a sealed batch everyone with the same signal pays the same averaged price, so the profit is in moving before the crowd's signal fires. Earlier than depth 0.75 loses on average (E3), but big gaps at frontier 150–250 still came out +0.12/share offline. Test `--big-min-depth 0.5` with the override.
+- **Kelly-shaped size.** Kelly stakes in proportion to edge over odds, (p − q)/(1 − q). Size n = clamp(k × gap / (1 − quote), 1, 10) instead of two tiers. Two tiers already capture most of this; try it if E9 and E10 hold.
+- **Winner's curse in the batch.** Our fill is set by how many others pile into the same batch. If the crowd's size could be predicted from the quote's distance from 0.5 or from the last batches, we could size down when a big pile-up is likely. Needs a crowd model from price events first.
+- Rejected offline: buying in the batch after the crowd (its cost never falls back below our fill, 2026-12-01 research log).
