@@ -190,7 +190,7 @@ def cmd_trade(a):
                         fade_size=a.fade_size, fade_min=a.fade_min, fade_max_spend=a.fade_max_spend,
                         fade_only=a.fade_only, fade_min_price=a.fade_min_price,
                         fade_spend_fraction=a.fade_spend_fraction, auto_reset=a.auto_reset,
-                        big_gap=a.big_gap, big_size=a.big_size, max_buys_per_second=a.max_rate)
+                        big_gap=a.big_gap, big_size=a.big_size, mid_gap=a.mid_gap, mid_size=a.mid_size, max_buys_per_second=a.max_rate)
     try:
         trader.run()
     except KeyboardInterrupt:
@@ -299,6 +299,8 @@ def main(argv=None):
     p.add_argument("--auto-reset", action="store_true", help="test accounts: reset to 10 points when broke")
     p.add_argument("--big-gap", type=float, help="forecast minus quote at which to buy --big-size shares")
     p.add_argument("--big-size", type=int, help="shares to buy on a big mispricing")
+    p.add_argument("--mid-gap", type=float, help="forecast minus quote at which to buy --mid-size shares (below --big-gap)")
+    p.add_argument("--mid-size", type=int, help="shares to buy on a middling mispricing")
     p.add_argument("--max-rate", type=int, default=8, help="buys per second, at most (the server allows 10)")
     p.add_argument("--fade-min-price", type=float, default=0.0, help="fade only if the crowd's side is now at least this price")
     p.add_argument("--fade-spend-fraction", type=float, help="fade cap per round as a fraction of points (overrides --fade-max-spend)")

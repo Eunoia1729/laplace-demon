@@ -88,7 +88,7 @@ class LiveTrader:
                  max_rounds=None, min_points=3.0, max_spend_per_round=5.0, max_buys_per_second=8,
                  spend_fraction=None, min_depth=0.0, size=1, fade_size=0, fade_min=10, fade_max_spend=2.0,
                  fade_only=False, fade_min_price=0.0, fade_spend_fraction=None,
-                 auto_reset=False, big_gap=None, big_size=None):
+                 auto_reset=False, big_gap=None, big_size=None, mid_gap=None, mid_size=None):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -111,6 +111,7 @@ class LiveTrader:
         # a big mispricing draws a big crowd into the batch, and the more of them there are, the
         # less our extra shares move the average price.
         self.big_gap, self.big_size = big_gap, big_size
+        self.mid_gap, self.mid_size = mid_gap, mid_size  # a middle tier below big_gap
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -257,10 +258,12 @@ class LiveTrader:
         if self.fade_only or y < self.min_depth * self.tracker.engine.board.last_row_y:
             sides = []
         n = self.size
-        if sides and self.big_gap is not None and self.big_size:
+        if sides and (self.big_size or self.mid_size):
             gap = (belief - c["left"]) if sides[0] == "left" else (1 - belief - c["right"])
-            if gap >= self.big_gap:
+            if self.big_size and self.big_gap is not None and gap >= self.big_gap:
                 n = self.big_size
+            elif self.mid_size and self.mid_gap is not None and gap >= self.mid_gap:
+                n = self.mid_size
         sides = [s for s in sides for _ in range(n)]
         self.history.append(p["left"])
         points = self.me.get("points", 0.0)
@@ -351,7 +354,7 @@ class LiveTrader:
     def run(self):
         # One sender per share a decision can place, so they all go out at once (see _sender).
         senders = [threading.Thread(target=self._sender, daemon=True)
-                   for _ in range(max(1, self.size, self.fade_size, self.big_size or 0))]
+                   for _ in range(max(1, self.size, self.fade_size, self.big_size or 0, self.mid_size or 0))]
         for sender in senders:
             sender.start()
         headers = {"User-Agent": USER_AGENT, "Accept": "text/event-stream"}
