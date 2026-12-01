@@ -87,7 +87,8 @@ class LiveTrader:
     def __init__(self, agent: Agent, data_dir: Path, name: str | None = None, base_url=BASE_URL, dry_run=False,
                  max_rounds=None, min_points=3.0, max_spend_per_round=5.0, max_buys_per_second=8,
                  spend_fraction=None, min_depth=0.0, size=1, fade_size=0, fade_min=10, fade_max_spend=2.0,
-                 fade_only=False, fade_min_price=0.0, fade_spend_fraction=None):
+                 fade_only=False, fade_min_price=0.0, fade_spend_fraction=None,
+                 auto_reset=False):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -103,6 +104,9 @@ class LiveTrader:
         # overshoot to take (1 Dec: +0.14/share with the filter, +0.09 without, out of sample).
         self.fade_min_price = fade_min_price
         self.fade_spend_fraction = fade_spend_fraction  # per-round fade cap as a share of points
+        # For a test account only: when it's broke (below the floor, holding nothing), start over
+        # at 10 points instead of sitting idle.
+        self.auto_reset, self.last_reset_try = auto_reset, 0.0
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -313,6 +317,19 @@ class LiveTrader:
         self.decisions.write(json.dumps({"t": t, "kind": "fade", "frame": frame, "crowd": crowd, "price_left": pl,
                                          "cost_left": cl, "cost_right": cr, "placed": placed, "dry": self.dry}) + "\n")
 
+    def _maybe_reset(self, client: httpx.Client):
+        shares = self.me.get("shares") or {}
+        if (not self.auto_reset or self.dry or self.me.get("points", 99) >= self.min_points
+                or any(shares.values()) or time.monotonic() - self.last_reset_try < 60):
+            return
+        self.last_reset_try = time.monotonic()
+        r = client.post("/reset", json={"player": self.pid})
+        body = r.json()
+        log.info("broke at %.2f points: reset %s", self.me.get("points", 0), "ok" if r.status_code == 200 else body)
+        if r.status_code == 200:
+            self.me = body
+            self.round_start_points = body.get("points")
+
     def _finish(self, bucket):
         if self.began is not None:
             self.rounds_done += 1
@@ -349,6 +366,7 @@ class LiveTrader:
                                 self.raw.write({"t": t, "mono": mono, "event": event, "data": payload})
                                 if event == "me":
                                     self.me = payload
+                                    self._maybe_reset(client)
                                     if self.round_buys == 0:  # e.g. last round's payout landing late
                                         self.round_start_points = payload.get("points")
                                     if self.name and self.me.get("name") != self.name and not self.me.get("name"):

@@ -1,0 +1,38 @@
+# EunoiaLab
+
+A second account for trying ideas before EunoiaBot gets them. EunoiaBot runs only what has
+proven itself here; EunoiaLab is allowed to lose, and resets to 10 points when it's broke.
+
+## Goal
+
+**Finish a 60-minute window in the top 5 of the last-60-minutes leaderboard.**
+
+The bar moves with the hour: on 1 Dec the #5 spot needed 70–280 points, about 100 typically. At
+~250 rounds an hour that's **3 to 11 points per 10 rounds**.
+
+**Metric: P10, points gained per 10 rounds**, averaged over at least 150 rounds, with resets left
+out (`scripts/lab_report.py`). Milestones:
+
+| | P10 | about | |
+|---|---|---|---|
+| M1 | > 0, clearly | | the idea makes money at all |
+| M2 | ≥ 1 | 25 points an hour | as good as EunoiaBot |
+| M3 | ≥ 3 | 75 points an hour | top 5 in a quiet hour |
+| M4 | top 5 for a full hour | | the goal |
+
+A 10-point bankroll is the hard part: P10 of 3 means risking a large share of the balance every
+round. Since a broke test account can start again at 10, EunoiaLab sizes for the most expected
+profit rather than for survival, and compounds as it grows.
+
+## Method
+
+Hill climbing: one change at a time against the current best ("champion"), each run for 150+
+rounds or until it's clearly worse. Every run goes in the ledger below and the research log.
+Ideas are screened offline first on the recorded stream where possible.
+
+## Ledger
+
+| # | idea | settings | rounds | P10 | verdict |
+|---|---|---|---|---|---|
+| E0 | fade any crowd of 10+, 1 share | `--fade-min 10 --fade-size 1` | 11 | — | replaced quickly by E1 |
+| E1 | fade, crowd's side ≥ 0.6, 5 shares, 15% of balance | `--fade-min-price 0.6 --fade-size 5 --fade-spend-fraction 0.15` | running | | |
