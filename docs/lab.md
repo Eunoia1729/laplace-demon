@@ -46,7 +46,8 @@ Ideas are screened offline first on the recorded stream where possible.
 | E7 | E5 again, to confirm it | `--big-gap 0.5` | 344 | **+1.39 ± 0.39** | **confirmed; champion with E5.** 106 → 156.8. Gap ≥ 0.5 at 9.9 shares: +0.155/share, same as EunoiaBot's 3 (+0.15–0.20). 1 share at 0.4–0.5: +0.187 (n=18) |
 | E8 | E5 + 4 shares on gaps 0.4–0.5 (E6's 10 there cost too much in price) | `--mid-gap 0.4 --mid-size 4` | 342 | +1.33 ± 0.54 | no better; back to E5. 156.8 → 210.0 (#50 overall, hourly #6 with 47.3 vs 53 for #5). 4 shares at gap 0.40–0.45: −0.022/share (n=28; EunoiaBot +0.06 at 3), at 0.45–0.5: +0.178 (n=10) |
 | E5' | E5 settings as the standing config | `--size 1 --big-gap 0.5 --big-size 10` | ~1100 | — | three runs at +1.33 to +1.44 say the size tweaks have plateaued; 210 → 263.6 |
-| E9 | E5 + **override**: buy 10 on any gap ≥ 0.5 even when the policy declines or the quote is under min-cost. Mining 2,081 first gap crossings of EunoiaBot's rounds: a quarter of the ≥ 0.5 crossings were skipped, and those looked better (declined +0.26/share, quote < 0.15 +0.31, est.) than the ones taken (+0.16) | `--big-override` | running | | |
+| E9 | E5 + **override**: buy 10 on any gap ≥ 0.5 even when the policy declines or the quote is under min-cost. Mining 2,081 first gap crossings of EunoiaBot's rounds: a quarter of the ≥ 0.5 crossings were skipped, and those looked better (declined +0.26/share, quote < 0.15 +0.31, est.) than the ones taken (+0.16) | `--big-override` | 349 | +1.35 ± 0.60 | kept but small: at depth ≥ 0.75 the override found few extra trades (34 big-gap decisions vs ~26; no longshots), because the skipped ones mostly come earlier in the drop. 263.6 → 312.3, hourly #5 (37.9) at the end |
+| E10 | E9 + override from depth 0.5 | `--big-min-depth 0.5` | running | | |
 
 ## Queue (hypotheses, from betting and auction theory)
 
