@@ -166,3 +166,7 @@ Entries: Observation → Hypothesis → Test → Result → Next.
 - **Why:** we do get into the very next batch (39 of 43 fades), but so does a crowd of other faders. The reversal batch overshoots the other way (e.g. 0.28 → 0.62 for our side, which then drifts back to 0.48), and we pay its average. Whatever overshoot exists is already being taken at a fair price.
 - **Lesson:** the replay overstated the main strategy by ~0.06/share and the fade by ~0.15. Offline screens need an edge bigger than that to mean anything.
 - **Next:** EunoiaLab runs the proven main strategy with aggressive sizing as a baseline (docs/lab.md), and new ideas go on top one at a time.
+
+## Profit by gap, finer bins (2026-12-01)
+
+Over EunoiaBot's last 2,497 decisions (about 2 shares each), profit per share by gap (forecast minus quote) is: 0.3–0.4 +0.030 ± 0.012, 0.4–0.5 +0.076 ± 0.018, 0.5–0.6 +0.170, 0.6–0.7 +0.182, 0.7+ +0.224. The jump is at 0.5, but 0.4–0.5 still pays. EunoiaLab's E5 (10 shares at gap ≥ 0.5) paid +0.145/share against EunoiaBot's +0.183 at 3 shares over the same rounds, so 10 shares cost about 0.04/share in extra price. E6 tests 10 shares from gap 0.4.
