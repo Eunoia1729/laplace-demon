@@ -88,7 +88,7 @@ class LiveTrader:
                  max_rounds=None, min_points=3.0, max_spend_per_round=5.0, max_buys_per_second=8,
                  spend_fraction=None, min_depth=0.0, size=1, fade_size=0, fade_min=10, fade_max_spend=2.0,
                  fade_only=False, fade_min_price=0.0, fade_spend_fraction=None,
-                 auto_reset=False):
+                 auto_reset=False, big_gap=None, big_size=None):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -107,6 +107,10 @@ class LiveTrader:
         # For a test account only: when it's broke (below the floor, holding nothing), start over
         # at 10 points instead of sitting idle.
         self.auto_reset, self.last_reset_try = auto_reset, 0.0
+        # Buy big_size shares instead of size when the forecast beats the quote by big_gap or more:
+        # a big mispricing draws a big crowd into the batch, and the more of them there are, the
+        # less our extra shares move the average price.
+        self.big_gap, self.big_size = big_gap, big_size
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -252,7 +256,12 @@ class LiveTrader:
         sides = self.agent.act(view)
         if self.fade_only or y < self.min_depth * self.tracker.engine.board.last_row_y:
             sides = []
-        sides = [s for s in sides for _ in range(self.size)]
+        n = self.size
+        if sides and self.big_gap is not None and self.big_size:
+            gap = (belief - c["left"]) if sides[0] == "left" else (1 - belief - c["right"])
+            if gap >= self.big_gap:
+                n = self.big_size
+        sides = [s for s in sides for _ in range(n)]
         self.history.append(p["left"])
         points = self.me.get("points", 0.0)
         # Fills can cost more than the quote, so count spending by what the account actually lost
@@ -342,7 +351,7 @@ class LiveTrader:
     def run(self):
         # One sender per share a decision can place, so they all go out at once (see _sender).
         senders = [threading.Thread(target=self._sender, daemon=True)
-                   for _ in range(max(1, self.size, self.fade_size))]
+                   for _ in range(max(1, self.size, self.fade_size, self.big_size or 0))]
         for sender in senders:
             sender.start()
         headers = {"User-Agent": USER_AGENT, "Accept": "text/event-stream"}

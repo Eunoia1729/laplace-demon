@@ -189,7 +189,8 @@ def cmd_trade(a):
                         spend_fraction=a.spend_fraction, min_depth=a.min_depth, size=a.size,
                         fade_size=a.fade_size, fade_min=a.fade_min, fade_max_spend=a.fade_max_spend,
                         fade_only=a.fade_only, fade_min_price=a.fade_min_price,
-                        fade_spend_fraction=a.fade_spend_fraction, auto_reset=a.auto_reset)
+                        fade_spend_fraction=a.fade_spend_fraction, auto_reset=a.auto_reset,
+                        big_gap=a.big_gap, big_size=a.big_size)
     try:
         trader.run()
     except KeyboardInterrupt:
@@ -296,6 +297,8 @@ def main(argv=None):
     p.add_argument("--fade-max-spend", type=float, default=2.0, help="most points to spend fading in one round")
     p.add_argument("--fade-only", action="store_true", help="trade only the fade (for a test account)")
     p.add_argument("--auto-reset", action="store_true", help="test accounts: reset to 10 points when broke")
+    p.add_argument("--big-gap", type=float, help="forecast minus quote at which to buy --big-size shares")
+    p.add_argument("--big-size", type=int, help="shares to buy on a big mispricing")
     p.add_argument("--fade-min-price", type=float, default=0.0, help="fade only if the crowd's side is now at least this price")
     p.add_argument("--fade-spend-fraction", type=float, help="fade cap per round as a fraction of points (overrides --fade-max-spend)")
     p.set_defaults(fn=cmd_trade)
