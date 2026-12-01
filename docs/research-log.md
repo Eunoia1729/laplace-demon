@@ -170,3 +170,11 @@ Entries: Observation → Hypothesis → Test → Result → Next.
 ## Profit by gap, finer bins (2026-12-01)
 
 Over EunoiaBot's last 2,497 decisions (about 2 shares each), profit per share by gap (forecast minus quote) is: 0.3–0.4 +0.030 ± 0.012, 0.4–0.5 +0.076 ± 0.018, 0.5–0.6 +0.170, 0.6–0.7 +0.182, 0.7+ +0.224. The jump is at 0.5, but 0.4–0.5 still pays. EunoiaLab's E5 (10 shares at gap ≥ 0.5) paid +0.145/share against EunoiaBot's +0.183 at 3 shares over the same rounds, so 10 shares cost about 0.04/share in extra price. E6 tests 10 shares from gap 0.4.
+
+## Waiting a batch, and the big gaps we skip (2026-12-01)
+
+Two offline checks over EunoiaBot's and EunoiaLab's decisions since about 07:00 UTC, with the price events from the raw stream.
+
+**Waiting for the crowd's batch to clear doesn't pay.** Our side costs 0.87 right after the batch we buy in, 0.78 after the next one and 0.75–0.84 after that, against our average fill of 0.70 and a win rate of 0.73 (gaps under 0.5) or 0.80 (gaps of 0.5 and up). Buying in the crowd's batch is still the cheapest way in; the reversion after it never gets back below our fill.
+
+**We skip a quarter of the big gaps.** Taking, per round, the first chunk where our side's forecast beats its quote by 0.5 or more (377 rounds): the policy bought 282, declined 33 that cost 0.15 or more, and the 0.15 floor blocked 62 longshots. With the fill estimated as quote + 0.68 × (post-batch cost − quote) (the ratio our own fills show), those skipped ones are worth more, not less: declined +0.26/share (won 97%), longshots +0.31 (won 76%, quote 0.08), against +0.16 for the ones we took. Gaps of 0.3–0.5 at quotes under 0.15 are a loser (−0.22, won 17%), so the 0.15 floor is right for small gaps and wrong for big ones. EunoiaLab's E9 now buys 10 shares on every gap of 0.5 or more.

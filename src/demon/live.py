@@ -88,7 +88,7 @@ class LiveTrader:
                  max_rounds=None, min_points=3.0, max_spend_per_round=5.0, max_buys_per_second=8,
                  spend_fraction=None, min_depth=0.0, size=1, fade_size=0, fade_min=10, fade_max_spend=2.0,
                  fade_only=False, fade_min_price=0.0, fade_spend_fraction=None,
-                 auto_reset=False, big_gap=None, big_size=None, mid_gap=None, mid_size=None):
+                 auto_reset=False, big_gap=None, big_size=None, mid_gap=None, mid_size=None, big_override=False, big_min_depth=None):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -112,6 +112,8 @@ class LiveTrader:
         # less our extra shares move the average price.
         self.big_gap, self.big_size = big_gap, big_size
         self.mid_gap, self.mid_size = mid_gap, mid_size  # a middle tier below big_gap
+        # Buy on any gap >= big_gap even when the policy or min_cost says no, from depth big_min_depth.
+        self.big_override, self.big_min_depth = big_override, big_min_depth
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -255,7 +257,16 @@ class LiveTrader:
                     price_left=p["left"], cost_left=c["left"], cost_right=c["right"], net=0, buyers=0,
                     price_history=self.history)
         sides = self.agent.act(view)
-        if self.fade_only or y < self.min_depth * self.tracker.engine.board.last_row_y:
+        last_row = self.tracker.engine.board.last_row_y
+        gl, gr = belief - c["left"], 1 - belief - c["right"]
+        best_side, best_gap = ("left", gl) if gl > gr else ("right", gr)
+        big_depth = self.min_depth if self.big_min_depth is None else self.big_min_depth
+        if self.fade_only:
+            sides = []
+        elif (self.big_override and self.big_gap is not None and best_gap >= self.big_gap
+              and y >= big_depth * last_row and c[best_side] > 0.01):
+            sides = [best_side]
+        elif y < self.min_depth * last_row:
             sides = []
         n = self.size
         if sides and (self.big_size or self.mid_size):
