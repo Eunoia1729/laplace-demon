@@ -88,7 +88,7 @@ class LiveTrader:
                  max_rounds=None, min_points=3.0, max_spend_per_round=5.0, max_buys_per_second=8,
                  spend_fraction=None, min_depth=0.0, size=1, fade_size=0, fade_min=10, fade_max_spend=2.0,
                  fade_only=False, fade_min_price=0.0, fade_spend_fraction=None,
-                 auto_reset=False, big_gap=None, big_size=None, mid_gap=None, mid_size=None, big_override=False, big_min_depth=None):
+                 auto_reset=False, big_gap=None, big_size=None, mid_gap=None, mid_size=None, big_override=False, big_min_depth=None, big_max_depth=None):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -114,6 +114,7 @@ class LiveTrader:
         self.mid_gap, self.mid_size = mid_gap, mid_size  # a middle tier below big_gap
         # Buy on any gap >= big_gap even when the policy or min_cost says no, from depth big_min_depth.
         self.big_override, self.big_min_depth = big_override, big_min_depth
+        self.big_max_depth = big_max_depth  # and only above this depth (to stay out of another bot's trades)
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -264,9 +265,10 @@ class LiveTrader:
         if self.fade_only:
             sides = []
         elif (self.big_override and self.big_gap is not None and best_gap >= self.big_gap
-              and y >= big_depth * last_row and c[best_side] > 0.01):
+              and y >= big_depth * last_row and c[best_side] > 0.01
+              and (self.big_max_depth is None or y < self.big_max_depth * last_row)):
             sides = [best_side]
-        elif y < self.min_depth * last_row:
+        elif y < self.min_depth * last_row or (self.big_max_depth is not None and y >= self.big_max_depth * last_row):
             sides = []
         n = self.size
         if sides and (self.big_size or self.mid_size):
