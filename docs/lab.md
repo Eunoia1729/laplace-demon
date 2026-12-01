@@ -37,4 +37,5 @@ Ideas are screened offline first on the recorded stream where possible.
 | E0 | fade any crowd of 10+, 1 share | `--fade-min 10 --fade-size 1` | 11 | — | replaced quickly by E1 |
 | E1 | fade, crowd's side ≥ 0.6, 5 shares, 15% of balance | `--fade-min-price 0.6 --fade-size 5 --fade-spend-fraction 0.15` | 152 | −0.56 | invalid: a bug sent the 5 shares one at a time, each into a later batch (paid 0.29–0.57 on a 0.13 quote); 10.5 → 2.0 |
 | E1b | E1 with the shares sent together | same | 153 | −0.46 | **the fade doesn't pay**: 171 shares at −0.04 (replay said +0.13). We land in the very next batch (39 of 43), but so do many other faders: the reversal batch pushes our side from 0.28 to 0.62 and we pay the average, 0.42 |
-| E2 | EunoiaBot's proven main strategy, sized hard: 50% of balance a round | `--size 3 --spend-fraction 0.5 --max-spend 100` | running | | baseline to build on |
+| E2 | EunoiaBot's proven main strategy, sized hard: 50% of balance a round | `--size 3 --spend-fraction 0.5 --max-spend 100` | 203 | **+1.51 ± 0.41** | **champion; M2 reached.** 10 → 40.7, +0.155/share, #8 on the hourly board (30.7 vs 63 for #5) |
+| E3 | E2, trading from depth 0.6 instead of 0.75 | `--min-depth 0.6` | running | | |
