@@ -149,3 +149,12 @@ Entries: Observation → Hypothesis → Test → Result → Next.
 
 - **Why the earlier 2-share test lost:** the sender sent shares one at a time, and the server answers only when the batch clears, so share 2 always went into the *next* batch, usually alone, paying its own move. Fix: one warm connection per share, all sent at once.
 - **Next:** live test with 3 shares per buy sent in parallel and the per-round cap raised from 3 to 8 points (8% of balance and the 30-point floor unchanged). Check that a decision's shares all clear at one price.
+- **Live, 3 shares in parallel, 771 rounds:** 180.45 → 228.16. 743 shares won 75% at an average 0.689, +0.064/share: about 1.4× the 1-share profit per round, not the 2.6× the counterfactual promised. The counterfactual is optimistic: replaying the same hours through it at the live settings predicts +88 against +47.7 real, so it underprices our fills by ~0.06 a share (it can't see the other side's flow).
+
+## 2026-12-01: Trading earlier in the drop doesn't pay
+
+- **Hypothesis:** now that our buys land in the crowd's batch, the early phase (cut by the depth gate) might be profitable.
+- **Test:** replayed 3.5 hours of recorded stream through the live trader (dry run) at gates 0.75, 0.5 and none, plus edge rules 0.2/0.3/0.4 with no gate; priced each buy by re-clearing its batch with our shares, less the 0.06 a share the method is known to flatter us by.
+- **Result:** there's little to take early. With no gate the policy adds only 29 decisions below depth 0.6 (≈ +6) and 49 at 0.6–0.75 (≈ +12, within noise). Edge rules find more early trades but they're worth ~0 (edge 0.2: +15 ± 13 below 0.6) and *lose* at 0.6–0.75 (−21 and −10). Early mispricings are rare and the fast bots price them first.
+- **Kept the 0.75 gate.** The ceiling for what the public stream lets us see looks like ~20–40 points an hour; the hourly top 5 needs ~70–280.
+- **Next:** 5 shares a decision instead of 3 (from 262.25 points). The sender now skips a share that would break the rate limit instead of delaying it into a later batch alone.

@@ -168,10 +168,15 @@ class LiveTrader:
                     now = time.monotonic()
                     while self.sent and now - self.sent[0] >= 1.0:
                         self.sent.popleft()
-                    if len(self.sent) >= self.max_rate:
-                        time.sleep(1.0 - (now - self.sent[0]))
-                        self.sent.popleft()
-                    self.sent.append(time.monotonic())
+                    # Over the limit, skip the share rather than wait: a late share clears in a
+                    # later batch on its own and pays its whole price move.
+                    skip = len(self.sent) >= self.max_rate
+                    if not skip:
+                        self.sent.append(now)
+                if skip:
+                    self.buys_log.write(json.dumps({"t": time.time(), "side": side, "frame": frame, "quoted": quoted,
+                                                    "ok": False, "error": "skipped: rate limit"}) + "\n")
+                    continue
                 t0 = time.monotonic()
                 try:
                     r = client.post("/buy", json={"player": self.pid, "side": side, "frame": frame})
