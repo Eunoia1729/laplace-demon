@@ -26,6 +26,7 @@ import httpx
 import numpy as np
 
 from demon import fast
+from demon import market as mk
 from demon.logger import BASE_URL, FULL_RETRY_SECONDS, USER_AGENT, RawWriter, iter_sse
 from demon.opponents import Agent, View
 from demon.physics import Engine, filtered_states
@@ -85,13 +86,17 @@ def trader_id(data_dir: Path) -> str:
 class LiveTrader:
     def __init__(self, agent: Agent, data_dir: Path, name: str | None = None, base_url=BASE_URL, dry_run=False,
                  max_rounds=None, min_points=3.0, max_spend_per_round=5.0, max_buys_per_second=8,
-                 spend_fraction=None, min_depth=0.0, size=1):
+                 spend_fraction=None, min_depth=0.0, size=1, fade_size=0, fade_min=10, fade_max_spend=2.0):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
         # Live, buys made before the ball is this deep (as a fraction of the last pin row's height)
         # mostly landed in crowded batches and lost; late ones made most of the profit.
         self.min_depth, self.size = min_depth, size
+        # Fading: a batch where the crowd buys `fade_min`+ shares of one side overshoots (bought
+        # sides won 54-73% against post-batch prices of 0.64-0.88 on 1 Dec), so right after one,
+        # buy `fade_size` shares of the other side, spending at most `fade_max_spend` a round.
+        self.fade_size, self.fade_min, self.fade_max_spend = fade_size, fade_min, fade_max_spend
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -121,6 +126,10 @@ class LiveTrader:
         self.spent = 0.0  # at quoted costs
         self.round_start_points = self.me.get("points") if hasattr(self, "me") else None
         self.round_buys = 0
+        self.last_batch = None  # (frame, net) of the latest batch clear seen this round
+        self.fade_spent = 0.0
+        self.betting_open = False
+        self.recent: list = []  # (time, side, shares) the main strategy just sent, not crowd
         self.agent.reset(np.random.default_rng())
         self.agent.name = "hero"
 
@@ -160,7 +169,7 @@ class LiveTrader:
                         pass
                     last_used = time.monotonic()
                 try:
-                    side, frame, quoted = self.orders.get(timeout=0.5)
+                    side, frame, quoted, kind = self.orders.get(timeout=0.5)
                 except queue.Empty:
                     continue
                 last_used = time.monotonic()
@@ -174,7 +183,7 @@ class LiveTrader:
                     if not skip:
                         self.sent.append(now)
                 if skip:
-                    self.buys_log.write(json.dumps({"t": time.time(), "side": side, "frame": frame, "quoted": quoted,
+                    self.buys_log.write(json.dumps({"t": time.time(), "kind": kind, "side": side, "frame": frame, "quoted": quoted,
                                                     "ok": False, "error": "skipped: rate limit"}) + "\n")
                     continue
                 t0 = time.monotonic()
@@ -187,7 +196,7 @@ class LiveTrader:
                 ok = r is not None and r.status_code == 200
                 if ok:
                     self.me = body
-                self.buys_log.write(json.dumps({"t": time.time(), "side": side, "frame": frame, "quoted": quoted,
+                self.buys_log.write(json.dumps({"t": time.time(), "kind": kind, "side": side, "frame": frame, "quoted": quoted,
                                                 "ok": ok, "rtt_ms": round(rtt, 1),
                                                 "price": body.get("price") if ok else None,
                                                 "error": None if ok else body.get("error"),
@@ -218,7 +227,8 @@ class LiveTrader:
             self.tracked_to += 1
             new.append(self.positions[self.tracked_to])
         self.tracker.observe_many(new)
-        if not g.get("betting_open"):
+        self.betting_open = bool(g.get("betting_open"))
+        if not self.betting_open:
             return
         t0 = time.perf_counter()
         belief = self.tracker.belief()
@@ -253,12 +263,46 @@ class LiveTrader:
             self.spent += cost
             placed.append(side)
             if not self.dry:
-                self.orders.put((side, g["frame"], cost))
+                self.orders.put((side, g["frame"], cost, "main"))
         self.round_buys += len(placed)
+        if placed and not self.dry:
+            self.recent.append((time.time(), placed[0], len(placed)))
         self.decisions.write(json.dumps({
             "t": t, "frame": g["frame"], "frontier": f, "belief": round(belief, 4), "price_left": p["left"],
             "cost_left": c["left"], "cost_right": c["right"], "wanted": sides, "placed": placed,
             "think_ms": round((time.perf_counter() - t0) * 1000, 1), "dry": self.dry}) + "\n")
+
+    def on_price(self, data: list, t: float):
+        """A batch just cleared: [frame, price_left, cost_left, cost_right]. Fade it if the crowd overshot."""
+        frame, pl, cl, cr = data
+        prev = self.last_batch
+        net = mk.infer_net(pl, cl, cr, previous=prev[1] if prev else None)
+        self.last_batch = (frame, net) if net is not None else None
+        if not self.fade_size or prev is None or net is None or prev[1] is None or not self.betting_open:
+            return
+        if not 0 < frame - prev[0] <= 12:  # need the batch just before, to know what this one bought
+            return
+        move = net - prev[1]
+        up = "left" if move > 0 else "right"
+        self.recent = [r for r in self.recent if t - r[0] < 0.3]
+        crowd = abs(move) - sum(n for _, s, n in self.recent if s == up)  # our own shares aren't crowd
+        if crowd < self.fade_min:
+            return
+        side = "right" if up == "left" else "left"
+        cost = cr if side == "right" else cl
+        points = self.me.get("points", 0.0)
+        placed = []
+        for _ in range(self.fade_size):
+            if points - cost < self.min_points or self.fade_spent + cost > self.fade_max_spend:
+                break
+            self.fade_spent += cost
+            points -= cost
+            placed.append(side)
+            if not self.dry:
+                self.orders.put((side, frame, cost, "fade"))
+        self.round_buys += len(placed)
+        self.decisions.write(json.dumps({"t": t, "kind": "fade", "frame": frame, "crowd": crowd, "price_left": pl,
+                                         "cost_left": cl, "cost_right": cr, "placed": placed, "dry": self.dry}) + "\n")
 
     def _finish(self, bucket):
         if self.began is not None:
@@ -291,6 +335,8 @@ class LiveTrader:
                                 payload = json.loads(data)
                                 if event == "game":  # decide (and send) before touching the disk
                                     self.on_game(payload, t)
+                                elif event == "price" and self.began is not None:
+                                    self.on_price(payload, t)
                                 self.raw.write({"t": t, "mono": mono, "event": event, "data": payload})
                                 if event == "me":
                                     self.me = payload

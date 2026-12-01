@@ -186,7 +186,8 @@ def cmd_trade(a):
         agent = InformedTrader(edge=a.edge, belief_noise=0.0, latency=0, burst=a.burst, min_cost=a.min_cost)
     trader = LiveTrader(agent, Path(a.data), name=a.name, dry_run=a.dry_run, max_rounds=a.rounds,
                         min_points=a.min_points, max_spend_per_round=a.max_spend,
-                        spend_fraction=a.spend_fraction, min_depth=a.min_depth, size=a.size)
+                        spend_fraction=a.spend_fraction, min_depth=a.min_depth, size=a.size,
+                        fade_size=a.fade_size, fade_min=a.fade_min, fade_max_spend=a.fade_max_spend)
     try:
         trader.run()
     except KeyboardInterrupt:
@@ -288,6 +289,9 @@ def main(argv=None):
     p.add_argument("--min-depth", type=float, default=0.0,
                    help="only trade once the ball is this deep, as a fraction of the last pin row's height")
     p.add_argument("--size", type=int, default=1, help="shares per share the strategy asks for")
+    p.add_argument("--fade-size", type=int, default=0, help="shares to buy against a crowded batch (0 = off)")
+    p.add_argument("--fade-min", type=int, default=10, help="crowd shares in one batch that count as crowded")
+    p.add_argument("--fade-max-spend", type=float, default=2.0, help="most points to spend fading in one round")
     p.set_defaults(fn=cmd_trade)
 
     p = sub.add_parser("ping", help="measure the warm round trip to the game server")
