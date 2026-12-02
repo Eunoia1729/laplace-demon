@@ -184,3 +184,17 @@ Two offline checks over EunoiaBot's and EunoiaLab's decisions since about 07:00 
 Promoted from EunoiaLab (E5, E7): EunoiaBot now buys 10 shares when its forecast beats the quote by 0.5 or more, 3 otherwise (`--big-gap 0.5 --big-size 10 --max-rate 10`, and `--max-spend 15` so 10 shares at ~0.7 fit in a round). On EunoiaLab, 10 shares at those gaps made the same per share as EunoiaBot's 3 (+0.15), so about 1.5 points a decision instead of 0.5; at ~26 such decisions per 300 rounds that should add ~+0.7 points per 10 rounds. EunoiaLab moved to big gaps at depth 0.5–0.75 only, so the two accounts no longer buy in the same batches.
 
 First 345 rounds after the promotion (to 2026-12-02 ~23:10 UTC): EunoiaBot +87.1 points, P10 +2.52 ± 0.53 (about +1.2 before), +0.167/share over 522 shares; 10-share buys at gap ≥ 0.5 made +0.15 to +0.17/share, same as at 3. Hourly #4 (67.7), overall #30 at 758 points.
+
+## The opening bet (2026-12-02)
+
+Betting opens at frame 0 of the drop with the price at 0.50 (cost 0.52), and the first chunk already carries 49 positions. Over 11,680 rounds of EunoiaBot's logs, the forecast on that first chunk (frame ≤ 6) is close to calibrated while the cost is still 0.52:
+
+| forecast | rounds | won | won − 0.52 |
+|---|---|---|---|
+| 0.55–0.60 | 3,521 | 0.553 | +0.03 |
+| 0.60–0.65 | 2,200 | 0.576 | +0.06 |
+| 0.65–0.70 | 703 | 0.646 | +0.12 |
+| 0.70–0.80 | 324 | 0.704 | +0.18 |
+| 0.80–0.90 | 48 | 0.771 | +0.24 |
+
+By frame 60 the cost has caught up (0.70–0.80 forecasts face 0.63), so the edge lives in the first batch or two. In LMSR with b = 7 our own shares move the price a lot, so the bet is sized Kelly-style: buy until the standing price reaches the (shrunk) forecast. EunoiaLab's E11 tests it; the first shares filled at 0.52, one at 0.69, so others trade the opening too.

@@ -190,7 +190,8 @@ def cmd_trade(a):
                         fade_size=a.fade_size, fade_min=a.fade_min, fade_max_spend=a.fade_max_spend,
                         fade_only=a.fade_only, fade_min_price=a.fade_min_price,
                         fade_spend_fraction=a.fade_spend_fraction, auto_reset=a.auto_reset,
-                        big_gap=a.big_gap, big_size=a.big_size, mid_gap=a.mid_gap, mid_size=a.mid_size, big_override=a.big_override, big_min_depth=a.big_min_depth, big_max_depth=a.big_max_depth, max_buys_per_second=a.max_rate)
+                        big_gap=a.big_gap, big_size=a.big_size, mid_gap=a.mid_gap, mid_size=a.mid_size, big_override=a.big_override, big_min_depth=a.big_min_depth, big_max_depth=a.big_max_depth, early_frames=a.early_frames, early_min=a.early_min,
+                        early_shrink=a.early_shrink, early_margin=a.early_margin, early_max=a.early_max, max_buys_per_second=a.max_rate)
     try:
         trader.run()
     except KeyboardInterrupt:
@@ -302,6 +303,11 @@ def main(argv=None):
     p.add_argument("--big-override", action="store_true", help="buy on any gap >= --big-gap even if the policy or --min-cost says no")
     p.add_argument("--big-min-depth", type=float, help="depth gate for --big-override buys (default: --min-depth)")
     p.add_argument("--big-max-depth", type=float, help="trade only above this depth (leaves deeper trades to another bot)")
+    p.add_argument("--early-frames", type=int, help="opening bet: bet once on the first chunk with frame <= this")
+    p.add_argument("--early-min", type=float, default=0.6, help="opening bet only when the forecast is at least this sure")
+    p.add_argument("--early-shrink", type=float, default=0.85, help="shrink the forecast toward 0.5 by this factor for sizing")
+    p.add_argument("--early-margin", type=float, default=0.03, help="stop buying this far below the shrunk forecast")
+    p.add_argument("--early-max", type=int, default=10, help="most shares in the opening bet")
     p.add_argument("--mid-gap", type=float, help="forecast minus quote at which to buy --mid-size shares (below --big-gap)")
     p.add_argument("--mid-size", type=int, help="shares to buy on a middling mispricing")
     p.add_argument("--max-rate", type=int, default=8, help="buys per second, at most (the server allows 10)")

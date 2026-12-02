@@ -25,6 +25,8 @@ from pathlib import Path
 import httpx
 import numpy as np
 
+B_LMSR = 7.0  # the game's LMSR liquidity
+
 from demon import fast
 from demon import market as mk
 from demon.logger import BASE_URL, FULL_RETRY_SECONDS, USER_AGENT, RawWriter, iter_sse
@@ -88,7 +90,8 @@ class LiveTrader:
                  max_rounds=None, min_points=3.0, max_spend_per_round=5.0, max_buys_per_second=8,
                  spend_fraction=None, min_depth=0.0, size=1, fade_size=0, fade_min=10, fade_max_spend=2.0,
                  fade_only=False, fade_min_price=0.0, fade_spend_fraction=None,
-                 auto_reset=False, big_gap=None, big_size=None, mid_gap=None, mid_size=None, big_override=False, big_min_depth=None, big_max_depth=None):
+                 auto_reset=False, big_gap=None, big_size=None, mid_gap=None, mid_size=None, big_override=False, big_min_depth=None, big_max_depth=None,
+                 early_frames=None, early_min=0.6, early_shrink=0.85, early_margin=0.03, early_max=10):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -115,6 +118,11 @@ class LiveTrader:
         # Buy on any gap >= big_gap even when the policy or min_cost says no, from depth big_min_depth.
         self.big_override, self.big_min_depth = big_override, big_min_depth
         self.big_max_depth = big_max_depth  # and only above this depth (to stay out of another bot's trades)
+        # Opening bet: in the first early_frames frames of a drop the market still sits at 0.5 while our
+        # forecast (from the 49 positions sent with the drop) is already calibrated. Bet once, sized
+        # Kelly-style for LMSR: buy until the standing price reaches the shrunk forecast minus a margin.
+        self.early_frames, self.early_min, self.early_shrink = early_frames, early_min, early_shrink
+        self.early_margin, self.early_max = early_margin, early_max
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -146,6 +154,7 @@ class LiveTrader:
         self.round_buys = 0
         self.last_batch = None  # (frame, net) of the latest batch clear seen this round
         self.fade_spent = 0.0
+        self.early_done = False
         self.betting_open = False
         self.recent: list = []  # (time, side, shares) the main strategy just sent, not crowd
         self.agent.reset(np.random.default_rng())
@@ -257,6 +266,9 @@ class LiveTrader:
         view = View(frame=g["frame"], frontier=f, x=x, y=y, true_x=tx, true_y=ty, belief=belief,
                     price_left=p["left"], cost_left=c["left"], cost_right=c["right"], net=0, buyers=0,
                     price_history=self.history)
+        if self.early_frames is not None and not self.early_done and g["frame"] <= self.early_frames:
+            self.early_done = True
+            self._early_bet(belief, p, c, g["frame"], t)
         sides = self.agent.act(view)
         last_row = self.tracker.engine.board.last_row_y
         gl, gr = belief - c["left"], 1 - belief - c["right"]
@@ -306,6 +318,29 @@ class LiveTrader:
             "t": t, "frame": g["frame"], "frontier": f, "belief": round(belief, 4), "price_left": p["left"],
             "cost_left": c["left"], "cost_right": c["right"], "wanted": sides, "placed": placed,
             "think_ms": round((time.perf_counter() - t0) * 1000, 1), "dry": self.dry}) + "\n")
+
+    def _early_bet(self, belief, p, c, frame, t):
+        side, q = ("left", belief) if belief >= 0.5 else ("right", 1 - belief)
+        n = 0
+        if q >= self.early_min:
+            target = 0.5 + self.early_shrink * (q - 0.5) - self.early_margin
+            price = min(0.99, max(0.01, p["left"] if side == "left" else 1 - p["left"]))
+            if target > price:
+                n = int(min(self.early_max, B_LMSR * (np.log(target / (1 - target)) - np.log(price / (1 - price)))))
+        points = self.me.get("points", 0.0)
+        placed = []
+        for _ in range(n):
+            if points - c[side] < self.min_points:
+                break
+            points -= c[side]
+            self.spent += c[side]
+            placed.append(side)
+            if not self.dry:
+                self.orders.put((side, frame, c[side], "early"))
+        self.round_buys += len(placed)
+        self.decisions.write(json.dumps({"t": t, "kind": "early", "frame": frame, "belief": round(belief, 4),
+                                         "price_left": p["left"], "cost_left": c["left"], "cost_right": c["right"],
+                                         "wanted": [side] * n, "placed": placed, "dry": self.dry}) + "\n")
 
     def on_price(self, data: list, t: float):
         """A batch just cleared: [frame, price_left, cost_left, cost_right]. Fade it if the crowd overshot."""
@@ -367,7 +402,8 @@ class LiveTrader:
     def run(self):
         # One sender per share a decision can place, so they all go out at once (see _sender).
         senders = [threading.Thread(target=self._sender, daemon=True)
-                   for _ in range(max(1, self.size, self.fade_size, self.big_size or 0, self.mid_size or 0))]
+                   for _ in range(max(1, self.size, self.fade_size, self.big_size or 0, self.mid_size or 0,
+                                       self.early_max if self.early_frames is not None else 0))]
         for sender in senders:
             sender.start()
         headers = {"User-Agent": USER_AGENT, "Accept": "text/event-stream"}
