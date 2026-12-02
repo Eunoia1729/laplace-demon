@@ -27,6 +27,24 @@ import numpy as np
 
 B_LMSR = 7.0  # the game's LMSR liquidity
 
+# P(left) = sigmoid(a + b*logit(belief) + c*logit(price_left)) by depth (y / last row), fitted by
+# logistic regression on 265,864 chunks of 10,665 rounds (2026-12-01/02). Our forecast alone is
+# underconfident in some places and the market price carries information it lacks.
+ENSEMBLE = [(0.25, -0.071, 0.612, 0.590), (0.5, -0.087, 0.576, 0.750), (0.75, -0.063, 0.565, 0.700),
+            (0.9, -0.038, 0.679, 0.591), (9.9, -0.079, 0.799, 0.532)]
+
+
+def _logit(x):
+    x = min(max(x, 1e-3), 1 - 1e-3)
+    return float(np.log(x / (1 - x)))
+
+
+def ensemble_forecast(belief: float, price_left: float, depth: float) -> float:
+    for top, a, b, c in ENSEMBLE:
+        if depth < top:
+            return float(1 / (1 + np.exp(-(a + b * _logit(belief) + c * _logit(price_left)))))
+    return belief
+
 from demon import fast
 from demon import market as mk
 from demon.logger import BASE_URL, FULL_RETRY_SECONDS, USER_AGENT, RawWriter, iter_sse
@@ -91,7 +109,7 @@ class LiveTrader:
                  spend_fraction=None, min_depth=0.0, size=1, fade_size=0, fade_min=10, fade_max_spend=2.0,
                  fade_only=False, fade_min_price=0.0, fade_spend_fraction=None,
                  auto_reset=False, big_gap=None, big_size=None, mid_gap=None, mid_size=None, big_override=False, big_min_depth=None, big_max_depth=None,
-                 early_frames=None, early_min=0.6, early_shrink=0.85, early_margin=0.03, early_max=10, gap_rule=None):
+                 early_frames=None, early_min=0.6, early_shrink=0.85, early_margin=0.03, early_max=10, gap_rule=None, ensemble=False, max_cost=1.0):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -124,6 +142,8 @@ class LiveTrader:
         self.early_frames, self.early_min, self.early_shrink = early_frames, early_min, early_shrink
         self.early_margin, self.early_max = early_margin, early_max
         self.gap_rule = gap_rule  # if set, replace the policy: buy the best side when its gap >= this
+        self.ensemble = ensemble  # gap_rule uses the recalibrated forecast blended with the market price
+        self.max_cost = max_cost  # gap_rule never buys a side quoted above this
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -272,9 +292,10 @@ class LiveTrader:
             self._early_bet(belief, p, c, g["frame"], t)
         sides = self.agent.act(view)
         if self.gap_rule is not None:
-            gl0, gr0 = belief - c["left"], 1 - belief - c["right"]
+            pb = ensemble_forecast(belief, p["left"], y / self.tracker.engine.board.last_row_y) if self.ensemble else belief
+            gl0, gr0 = pb - c["left"], 1 - pb - c["right"]
             s0, g0 = ("left", gl0) if gl0 > gr0 else ("right", gr0)
-            sides = [s0] if g0 >= self.gap_rule and c[s0] >= self.agent.min_cost else []
+            sides = [s0] if g0 >= self.gap_rule and self.agent.min_cost <= c[s0] <= self.max_cost else []
         last_row = self.tracker.engine.board.last_row_y
         gl, gr = belief - c["left"], 1 - belief - c["right"]
         best_side, best_gap = ("left", gl) if gl > gr else ("right", gr)
