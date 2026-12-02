@@ -322,6 +322,7 @@ class LiveTrader:
                 n = self.big_size
             elif self.mid_size and self.mid_gap is not None and gap >= self.mid_gap:
                 n = self.mid_size
+        wanted_any = bool(sides)  # the main strategy wanted to buy (even if --size 0 places nothing)
         sides = [s for s in sides for _ in range(n)]
         self.history.append(p["left"])
         points = self.me.get("points", 0.0)
@@ -344,7 +345,7 @@ class LiveTrader:
             placed.append(side)
             if not self.dry:
                 self.orders.put((side, g["frame"], cost, "main"))
-        if not placed and self.ens_gap is not None:
+        if not wanted_any and not placed and self.ens_gap is not None:
             self._ens_buy(belief, p, c, y / last_row, g["frame"], points, t)
         self.round_buys += len(placed)
         if placed and not self.dry:
@@ -461,7 +462,8 @@ class LiveTrader:
         # One sender per share a decision can place, so they all go out at once (see _sender).
         senders = [threading.Thread(target=self._sender, daemon=True)
                    for _ in range(max(1, self.size, self.fade_size, self.big_size or 0, self.mid_size or 0,
-                                       self.early_max if self.early_frames is not None else 0))]
+                                       self.early_max if self.early_frames is not None else 0,
+                                       self.ens_size if self.ens_gap is not None else 0))]
         for sender in senders:
             sender.start()
         headers = {"User-Agent": USER_AGENT, "Accept": "text/event-stream"}
