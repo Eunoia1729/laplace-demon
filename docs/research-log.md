@@ -205,3 +205,5 @@ First 340 rounds with the opening bet on EunoiaBot: +117.8 points, P10 +3.47 ± 
 E15 (recalibrated forecast, mid-drop, gap ≥ 0.2): 300 rounds, 31 shares at +0.140/share, matching the offline +0.132. The edge is real, but blending the belief with the price shrinks gaps, so it fires about once per 10 rounds (P10 +0.15). E17 tries gap ≥ 0.1 with 2 shares for volume.
 
 E16 (cheap side, quote 0.02–0.15, gap ≥ 0.3, depth ≥ 0.9): 28 shares at +0.345/share, P10 +0.32. Fills cost only 0.01–0.07 above the quote: the crowd doesn't trade longshots this late, so this is the first edge we've found without a batch premium. It doesn't overlap EunoiaBot (min cost 0.15). E18 scales it to 3 shares at gap ≥ 0.2.
+
+E17 (recalibrated forecast, gap ≥ 0.1, 2 shares, depth 0.25–0.75): 300 rounds, 366 shares at +0.086/share, +31.4 points, P10 +1.05 ± 0.38. Lowering the gap cut the per-share edge (0.14 → 0.09) but multiplied volume 12×. It's the first strategy that profits in the mid-drop window EunoiaBot avoids. E19 tests 3 shares.
