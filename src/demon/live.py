@@ -91,7 +91,7 @@ class LiveTrader:
                  spend_fraction=None, min_depth=0.0, size=1, fade_size=0, fade_min=10, fade_max_spend=2.0,
                  fade_only=False, fade_min_price=0.0, fade_spend_fraction=None,
                  auto_reset=False, big_gap=None, big_size=None, mid_gap=None, mid_size=None, big_override=False, big_min_depth=None, big_max_depth=None,
-                 early_frames=None, early_min=0.6, early_shrink=0.85, early_margin=0.03, early_max=10):
+                 early_frames=None, early_min=0.6, early_shrink=0.85, early_margin=0.03, early_max=10, gap_rule=None):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -123,6 +123,7 @@ class LiveTrader:
         # Kelly-style for LMSR: buy until the standing price reaches the shrunk forecast minus a margin.
         self.early_frames, self.early_min, self.early_shrink = early_frames, early_min, early_shrink
         self.early_margin, self.early_max = early_margin, early_max
+        self.gap_rule = gap_rule  # if set, replace the policy: buy the best side when its gap >= this
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -270,6 +271,10 @@ class LiveTrader:
             self.early_done = True
             self._early_bet(belief, p, c, g["frame"], t)
         sides = self.agent.act(view)
+        if self.gap_rule is not None:
+            gl0, gr0 = belief - c["left"], 1 - belief - c["right"]
+            s0, g0 = ("left", gl0) if gl0 > gr0 else ("right", gr0)
+            sides = [s0] if g0 >= self.gap_rule and c[s0] >= self.agent.min_cost else []
         last_row = self.tracker.engine.board.last_row_y
         gl, gr = belief - c["left"], 1 - belief - c["right"]
         best_side, best_gap = ("left", gl) if gl > gr else ("right", gr)

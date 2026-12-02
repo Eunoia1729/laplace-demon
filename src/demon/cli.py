@@ -191,7 +191,7 @@ def cmd_trade(a):
                         fade_only=a.fade_only, fade_min_price=a.fade_min_price,
                         fade_spend_fraction=a.fade_spend_fraction, auto_reset=a.auto_reset,
                         big_gap=a.big_gap, big_size=a.big_size, mid_gap=a.mid_gap, mid_size=a.mid_size, big_override=a.big_override, big_min_depth=a.big_min_depth, big_max_depth=a.big_max_depth, early_frames=a.early_frames, early_min=a.early_min,
-                        early_shrink=a.early_shrink, early_margin=a.early_margin, early_max=a.early_max, max_buys_per_second=a.max_rate)
+                        early_shrink=a.early_shrink, early_margin=a.early_margin, early_max=a.early_max, gap_rule=a.gap_rule, max_buys_per_second=a.max_rate)
     try:
         trader.run()
     except KeyboardInterrupt:
@@ -308,6 +308,7 @@ def main(argv=None):
     p.add_argument("--early-shrink", type=float, default=0.85, help="shrink the forecast toward 0.5 by this factor for sizing")
     p.add_argument("--early-margin", type=float, default=0.03, help="stop buying this far below the shrunk forecast")
     p.add_argument("--early-max", type=int, default=10, help="most shares in the opening bet")
+    p.add_argument("--gap-rule", type=float, help="ignore the policy: buy the best side whenever forecast - quote >= this")
     p.add_argument("--mid-gap", type=float, help="forecast minus quote at which to buy --mid-size shares (below --big-gap)")
     p.add_argument("--mid-size", type=int, help="shares to buy on a middling mispricing")
     p.add_argument("--max-rate", type=int, default=8, help="buys per second, at most (the server allows 10)")
