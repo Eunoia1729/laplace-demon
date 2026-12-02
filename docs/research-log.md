@@ -198,3 +198,5 @@ Betting opens at frame 0 of the drop with the price at 0.50 (cost 0.52), and the
 | 0.80–0.90 | 48 | 0.771 | +0.24 |
 
 By frame 60 the cost has caught up (0.70–0.80 forecasts face 0.63), so the edge lives in the first batch or two. In LMSR with b = 7 our own shares move the price a lot, so the bet is sized Kelly-style: buy until the standing price reaches the (shrunk) forecast. EunoiaLab's E11 tests it; the first shares filled at 0.52, one at 0.69, so others trade the opening too.
+
+EunoiaBot added the opening bet with E11's sizing (`--early-frames 6`, shrink 0.85, margin 0.03) on 2026-12-02 ~03:05 UTC. E12's fuller sizing lost (−0.057/bet over 98 bets): when several shares go out at once, the fastest one gets the 0.52 opening price and the rest land in the next batch at ~0.67.
