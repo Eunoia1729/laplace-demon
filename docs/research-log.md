@@ -203,3 +203,5 @@ EunoiaBot added the opening bet with E11's sizing (`--early-frames 6`, shrink 0.
 First 340 rounds with the opening bet on EunoiaBot: +117.8 points, P10 +3.47 ± 0.66. Opening bets: 98, 207 shares, won 60%, fill 0.566, +12.9 (+0.13/bet ± 0.12, about half of EunoiaLab's E11 rate; 60% won against 66% there). Main strategy +105.0 at +0.18/share. 1,118.6 points, hourly #4 (96.1), overall #28.
 
 E15 (recalibrated forecast, mid-drop, gap ≥ 0.2): 300 rounds, 31 shares at +0.140/share, matching the offline +0.132. The edge is real, but blending the belief with the price shrinks gaps, so it fires about once per 10 rounds (P10 +0.15). E17 tries gap ≥ 0.1 with 2 shares for volume.
+
+E16 (cheap side, quote 0.02–0.15, gap ≥ 0.3, depth ≥ 0.9): 28 shares at +0.345/share, P10 +0.32. Fills cost only 0.01–0.07 above the quote: the crowd doesn't trade longshots this late, so this is the first edge we've found without a batch premium. It doesn't overlap EunoiaBot (min cost 0.15). E18 scales it to 3 shares at gap ≥ 0.2.
