@@ -217,3 +217,5 @@ E18 (cheap side at 3 shares, gap ≥ 0.2): 144 shares at +0.081/share, P10 +0.39
 E20 (late-window batches the policy skips, ensemble gap ≥ 0.15, 2 shares): 261 shares at +0.028/share, P10 +0.24 ± 0.32 — half the replay's +0.05 and indistinguishable from zero. Rejected. The fill model overstates edge on these marginal gaps.
 
 EunoiaBot over the 482 rounds after adding the mid-drop rule (09:40 UTC): +78.9 points, P10 +1.64 ± 0.60. Main strategy +0.113/share (687 shares, +77.3); mid-drop rule +0.015/share (540 shares, +8.1), far below E17's +0.086 on EunoiaLab; opening bet −0.023/share (267 shares, −6.1). Since 06:00 UTC the opening bet has gone from +0.13/bet to a loss. 1,608.9 points, overall #23.
+
+EunoiaBot dropped the opening bet on 2026-12-02 14:38 UTC (removed `--early-frames 6`) after it lost −0.023/share over 482 rounds. 1,806.7 points at the restart.
