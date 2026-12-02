@@ -8,7 +8,8 @@ and optionally "abort_below" (stop early if the account falls under that many po
 runner points the eunoialab service at BASE + args (a systemd drop-in), restarts it, waits
 for that many rounds, then appends the reports to lab/results.jsonl and moves on. With
 nothing left to run it stops the service, so EunoiaLab never trades between experiments,
-and checks the queue again every minute. Touch lab/runner.pause to hold after the current one.
+and checks the queue again every minute. Touch lab/runner.pause to hold after the current one;
+remove an experiment's line from the queue to stop it within a minute.
 """
 import json
 import re
@@ -72,6 +73,9 @@ def run(e):
             break
         if sh("systemctl", "is-active", UNIT).stdout.strip() != "active":
             status = "service died"
+            break
+        if not any(l.strip() and json.loads(l)["id"] == e["id"] for l in QUEUE.read_text().splitlines()):
+            status = "removed from the queue"
             break
     reports = {}
     for cmd in REPORTS:
