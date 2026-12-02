@@ -201,3 +201,5 @@ By frame 60 the cost has caught up (0.70–0.80 forecasts face 0.63), so the edg
 
 EunoiaBot added the opening bet with E11's sizing (`--early-frames 6`, shrink 0.85, margin 0.03) on 2026-12-02 ~03:05 UTC. E12's fuller sizing lost (−0.057/bet over 98 bets): when several shares go out at once, the fastest one gets the 0.52 opening price and the rest land in the next batch at ~0.67.
 First 340 rounds with the opening bet on EunoiaBot: +117.8 points, P10 +3.47 ± 0.66. Opening bets: 98, 207 shares, won 60%, fill 0.566, +12.9 (+0.13/bet ± 0.12, about half of EunoiaLab's E11 rate; 60% won against 66% there). Main strategy +105.0 at +0.18/share. 1,118.6 points, hourly #4 (96.1), overall #28.
+
+E15 (recalibrated forecast, mid-drop, gap ≥ 0.2): 300 rounds, 31 shares at +0.140/share, matching the offline +0.132. The edge is real, but blending the belief with the price shrinks gaps, so it fires about once per 10 rounds (P10 +0.15). E17 tries gap ≥ 0.1 with 2 shares for volume.
