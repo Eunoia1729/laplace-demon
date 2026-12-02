@@ -109,7 +109,8 @@ class LiveTrader:
                  spend_fraction=None, min_depth=0.0, size=1, fade_size=0, fade_min=10, fade_max_spend=2.0,
                  fade_only=False, fade_min_price=0.0, fade_spend_fraction=None,
                  auto_reset=False, big_gap=None, big_size=None, mid_gap=None, mid_size=None, big_override=False, big_min_depth=None, big_max_depth=None,
-                 early_frames=None, early_min=0.6, early_shrink=0.85, early_margin=0.03, early_max=10, gap_rule=None, ensemble=False, max_cost=1.0):
+                 early_frames=None, early_min=0.6, early_shrink=0.85, early_margin=0.03, early_max=10, gap_rule=None, ensemble=False, max_cost=1.0,
+                 ens_gap=None, ens_size=2, ens_min_depth=0.25, ens_max_depth=0.75, ens_max_spend=2.0):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -144,6 +145,11 @@ class LiveTrader:
         self.gap_rule = gap_rule  # if set, replace the policy: buy the best side when its gap >= this
         self.ensemble = ensemble  # gap_rule uses the recalibrated forecast blended with the market price
         self.max_cost = max_cost  # gap_rule never buys a side quoted above this
+        # Add-on mid-drop rule (lab E17): between depths ens_min_depth and ens_max_depth, where the
+        # main strategy doesn't trade, buy ens_size shares when the recalibrated forecast beats the
+        # quote by ens_gap. It has its own per-round budget, kept apart from the main one.
+        self.ens_gap, self.ens_size = ens_gap, ens_size
+        self.ens_min_depth, self.ens_max_depth, self.ens_max_spend = ens_min_depth, ens_max_depth, ens_max_spend
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -176,6 +182,7 @@ class LiveTrader:
         self.last_batch = None  # (frame, net) of the latest batch clear seen this round
         self.fade_spent = 0.0
         self.early_done = False
+        self.ens_spent = 0.0
         self.betting_open = False
         self.recent: list = []  # (time, side, shares) the main strategy just sent, not crowd
         self.agent.reset(np.random.default_rng())
@@ -321,7 +328,7 @@ class LiveTrader:
         # Fills can cost more than the quote, so count spending by what the account actually lost
         # this round (the buy responses keep self.me current), or the quotes if that's higher.
         start = self.round_start_points if self.round_start_points is not None else points
-        spent = max(self.spent, start - points)
+        spent = max(self.spent, start - points - self.ens_spent)
         # Bet sizing: the policy mostly buys underdogs at ~0.35 with a modest edge, where Kelly
         # stakes ~17% of the bankroll a round. A fixed 3 points on a 10-20 point balance was about
         # twice that, which shrinks the bankroll even with a real edge.
@@ -337,6 +344,8 @@ class LiveTrader:
             placed.append(side)
             if not self.dry:
                 self.orders.put((side, g["frame"], cost, "main"))
+        if not placed and self.ens_gap is not None:
+            self._ens_buy(belief, p, c, y / last_row, g["frame"], points, t)
         self.round_buys += len(placed)
         if placed and not self.dry:
             self.recent.append((time.time(), placed[0], len(placed)))
@@ -344,6 +353,29 @@ class LiveTrader:
             "t": t, "frame": g["frame"], "frontier": f, "belief": round(belief, 4), "price_left": p["left"],
             "cost_left": c["left"], "cost_right": c["right"], "wanted": sides, "placed": placed,
             "think_ms": round((time.perf_counter() - t0) * 1000, 1), "dry": self.dry}) + "\n")
+
+    def _ens_buy(self, belief, p, c, depth, frame, points, t):
+        if not (self.ens_min_depth <= depth < self.ens_max_depth):
+            return
+        pb = ensemble_forecast(belief, p["left"], depth)
+        gl, gr = pb - c["left"], 1 - pb - c["right"]
+        side, gap = ("left", gl) if gl > gr else ("right", gr)
+        cost = c[side]
+        if gap < self.ens_gap or not (self.agent.min_cost <= cost <= self.max_cost):
+            return
+        n = 0
+        for _ in range(self.ens_size):
+            if points - cost < self.min_points or self.ens_spent + cost > self.ens_max_spend:
+                break
+            points -= cost
+            self.ens_spent += cost
+            n += 1
+            if not self.dry:
+                self.orders.put((side, frame, cost, "ens"))
+        if n:
+            self.decisions.write(json.dumps({"t": t, "kind": "ens", "frame": frame, "belief": round(belief, 4),
+                                             "forecast": round(pb, 4), "price_left": p["left"], "side": side,
+                                             "gap": round(gap, 4), "bought": n}) + "\n")
 
     def _early_bet(self, belief, p, c, frame, t):
         side, q = ("left", belief) if belief >= 0.5 else ("right", 1 - belief)

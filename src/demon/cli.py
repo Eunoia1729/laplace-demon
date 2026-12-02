@@ -191,7 +191,7 @@ def cmd_trade(a):
                         fade_only=a.fade_only, fade_min_price=a.fade_min_price,
                         fade_spend_fraction=a.fade_spend_fraction, auto_reset=a.auto_reset,
                         big_gap=a.big_gap, big_size=a.big_size, mid_gap=a.mid_gap, mid_size=a.mid_size, big_override=a.big_override, big_min_depth=a.big_min_depth, big_max_depth=a.big_max_depth, early_frames=a.early_frames, early_min=a.early_min,
-                        early_shrink=a.early_shrink, early_margin=a.early_margin, early_max=a.early_max, gap_rule=a.gap_rule, ensemble=a.ensemble, max_cost=a.max_cost, max_buys_per_second=a.max_rate)
+                        early_shrink=a.early_shrink, early_margin=a.early_margin, early_max=a.early_max, gap_rule=a.gap_rule, ensemble=a.ensemble, max_cost=a.max_cost, ens_gap=a.ens_gap, ens_size=a.ens_size, ens_min_depth=a.ens_min_depth, ens_max_depth=a.ens_max_depth, ens_max_spend=a.ens_max_spend, max_buys_per_second=a.max_rate)
     try:
         trader.run()
     except KeyboardInterrupt:
@@ -311,6 +311,11 @@ def main(argv=None):
     p.add_argument("--gap-rule", type=float, help="ignore the policy: buy the best side whenever forecast - quote >= this")
     p.add_argument("--ensemble", action="store_true", help="--gap-rule uses the recalibrated forecast blended with the price")
     p.add_argument("--max-cost", type=float, default=1.0, help="--gap-rule never buys a side quoted above this")
+    p.add_argument("--ens-gap", type=float, default=None, help="add-on mid-drop rule: buy when the recalibrated forecast beats the quote by this")
+    p.add_argument("--ens-size", type=int, default=2, help="shares per --ens-gap decision")
+    p.add_argument("--ens-min-depth", type=float, default=0.25)
+    p.add_argument("--ens-max-depth", type=float, default=0.75)
+    p.add_argument("--ens-max-spend", type=float, default=2.0, help="per-round budget for the --ens-gap rule")
     p.add_argument("--mid-gap", type=float, help="forecast minus quote at which to buy --mid-size shares (below --big-gap)")
     p.add_argument("--mid-size", type=int, help="shares to buy on a middling mispricing")
     p.add_argument("--max-rate", type=int, default=8, help="buys per second, at most (the server allows 10)")
