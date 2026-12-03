@@ -38,9 +38,9 @@ SIZE_TABLE = ((0, 1, 1, 5, 5), (1, 1, 3, 5, 5), (1, 3, 3, 5, 5), (1, 3, 3, 5, 5)
 
 
 def table_size(depth: float, gap: float) -> int:
-    i = sum(depth >= d for d in SIZE_DEPTHS) - 1
+    i = max(0, sum(depth >= d for d in SIZE_DEPTHS) - 1)  # above depth 0.25, the first row
     j = sum(gap >= g for g in SIZE_GAPS) - 1
-    return SIZE_TABLE[i][j] if i >= 0 and j >= 0 else 0
+    return SIZE_TABLE[i][j] if j >= 0 else 0
 
 
 ENSEMBLE = [(0.25, -0.071, 0.612, 0.590), (0.5, -0.087, 0.576, 0.750), (0.75, -0.063, 0.565, 0.700),
@@ -386,7 +386,7 @@ class LiveTrader:
             return
         self.explore_next = frame + 6  # one decision per batch
         depth = y / self.tracker.engine.board.last_row_y
-        if depth < self.explore_min_depth:
+        if depth < self.explore_min_depth or frame <= 6:  # frames 0-6: the opening crowd (the opening bet stopped paying)
             return
         pb = ensemble_forecast(belief, p["left"], depth)
         gl, gr = pb - c["left"], 1 - pb - c["right"]
