@@ -61,6 +61,7 @@ Ideas are screened offline first on the recorded stream where possible.
 | E19 | E17 at 3 shares | `--gap-rule 0.1 --ensemble --size 3 --min-depth 0.25 --big-max-depth 0.75 --max-spend 3` | — | — | cancelled: EunoiaBot now trades the same window with the same rule, so the accounts would share batches | does it scale, or does the batch premium (0.09–0.17 at 2 shares) eat it? |
 | E21 | **exploration**: at each batch from depth 0.25 with recalibrated gap ≥ 0.05, buy k shares with k = 0 (p 0.7) or uniform 1–5, logging k and its probability | `--size 0 --explore --explore-prob 0.3 --explore-max 5 --explore-min-gap 0.05 --explore-spend 4` | 2,702 | +0.73 ± 0.30 | data run: 9,981 shares at +0.020/share (+200). Fill premium +0.075 (1 share) to +0.143 (5); best around 3 shares; the best share count grows with the gap | for learning share counts offline |
 | E22 | **learned sizing**: GRPO's table of share counts by depth and recalibrated gap (fills fitted to E21), capped at 4 | `--size 0 --explore --size-table --explore-max 4 --explore-spend 10` | queued | | offline: IPS on E21 +5.1 ± 1.1 P10, replay on 2,703 test drops +4.6 ± 0.6; gap ladder +2.8 / +3.2; E17 rule −0.0 / +0.8 |
+| E23 | E22 without the cap: GRPO's full table (5 shares at gap ≥ 0.2) | `--size 0 --explore --size-table --explore-max 5 --explore-spend 10` | queued | | is the cap needed? E21 had 5 shares at +0.08 ± 0.21 against +0.32 ± 0.12 for 3 at gap 0.2–0.3, but +0.48 ± 0.15 at gap ≥ 0.3 |
 
 ## Orchestration (from 2026-12-02)
 
