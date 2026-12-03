@@ -110,7 +110,9 @@ class LiveTrader:
                  fade_only=False, fade_min_price=0.0, fade_spend_fraction=None,
                  auto_reset=False, big_gap=None, big_size=None, mid_gap=None, mid_size=None, big_override=False, big_min_depth=None, big_max_depth=None,
                  early_frames=None, early_min=0.6, early_shrink=0.85, early_margin=0.03, early_max=10, gap_rule=None, ensemble=False, max_cost=1.0,
-                 ens_gap=None, ens_size=2, ens_min_depth=0.25, ens_max_depth=0.75, ens_max_spend=2.0):
+                 ens_gap=None, ens_size=2, ens_min_depth=0.25, ens_max_depth=0.75, ens_max_spend=2.0,
+                 explore=False, explore_prob=0.3, explore_max=5, explore_min_gap=0.05, explore_min_depth=0.25,
+                 explore_spend=4.0, seed=None):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -150,6 +152,12 @@ class LiveTrader:
         # quote by ens_gap. It has its own per-round budget, kept apart from the main one.
         self.ens_gap, self.ens_size = ens_gap, ens_size
         self.ens_min_depth, self.ens_max_depth, self.ens_max_spend = ens_min_depth, ens_max_depth, ens_max_spend
+        # Exploration (data for learning size offline): at each batch where the recalibrated forecast beats
+        # the quote by explore_min_gap, buy k shares with k = 0 (prob 1 - explore_prob) or uniform on
+        # 1..explore_max, and log the chosen k with its probability (for off-policy evaluation).
+        self.explore, self.explore_prob, self.explore_max = explore, explore_prob, explore_max
+        self.explore_min_gap, self.explore_min_depth, self.explore_spend = explore_min_gap, explore_min_depth, explore_spend
+        self.rng = random.Random(seed)
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -183,6 +191,7 @@ class LiveTrader:
         self.fade_spent = 0.0
         self.early_done = False
         self.ens_spent = 0.0
+        self.explore_spent, self.explore_next, self.explore_held = 0.0, 0, {"left": 0, "right": 0}
         self.betting_open = False
         self.recent: list = []  # (time, side, shares) the main strategy just sent, not crowd
         self.agent.reset(np.random.default_rng())
@@ -298,6 +307,9 @@ class LiveTrader:
             self.early_done = True
             self._early_bet(belief, p, c, g["frame"], t)
         sides = self.agent.act(view)
+        if self.explore:
+            self._explore(belief, p, c, x, y, f, g["frame"], t)
+            sides = []
         if self.gap_rule is not None:
             pb = ensemble_forecast(belief, p["left"], y / self.tracker.engine.board.last_row_y) if self.ensemble else belief
             gl0, gr0 = pb - c["left"], 1 - pb - c["right"]
@@ -354,6 +366,38 @@ class LiveTrader:
             "t": t, "frame": g["frame"], "frontier": f, "belief": round(belief, 4), "price_left": p["left"],
             "cost_left": c["left"], "cost_right": c["right"], "wanted": sides, "placed": placed,
             "think_ms": round((time.perf_counter() - t0) * 1000, 1), "dry": self.dry}) + "\n")
+
+    def _explore(self, belief, p, c, x, y, frontier, frame, t):
+        if frame < self.explore_next:
+            return
+        self.explore_next = frame + 6  # one decision per batch
+        depth = y / self.tracker.engine.board.last_row_y
+        if depth < self.explore_min_depth:
+            return
+        pb = ensemble_forecast(belief, p["left"], depth)
+        gl, gr = pb - c["left"], 1 - pb - c["right"]
+        side, gap = ("left", gl) if gl > gr else ("right", gr)
+        cost = c[side]
+        if gap < self.explore_min_gap or not (self.agent.min_cost <= cost <= self.max_cost):
+            return
+        k = self.rng.randint(1, self.explore_max) if self.rng.random() < self.explore_prob else 0
+        prob = self.explore_prob / self.explore_max if k else 1 - self.explore_prob
+        points, n = self.me.get("points", 0.0), 0
+        for _ in range(k):
+            if points - cost < self.min_points or self.explore_spent + cost > self.explore_spend:
+                break
+            points -= cost
+            self.explore_spent += cost
+            n += 1
+            if not self.dry:
+                self.orders.put((side, frame, cost, "explore"))
+        self.decisions.write(json.dumps({"t": t, "kind": "explore", "frame": frame, "frontier": frontier,
+                                         "x": round(x, 2), "y": round(y, 2), "depth": round(depth, 4),
+                                         "belief": round(belief, 4), "forecast": round(pb, 4), "price_left": p["left"],
+                                         "cost_left": c["left"], "cost_right": c["right"], "side": side,
+                                         "gap": round(gap, 4), "k": k, "prob": prob, "placed": n,
+                                         "held": dict(self.explore_held), "spent": round(self.explore_spent, 3)}) + "\n")
+        self.explore_held[side] += n
 
     def _ens_buy(self, belief, p, c, depth, frame, points, t):
         if not (self.ens_min_depth <= depth < self.ens_max_depth):
@@ -463,7 +507,8 @@ class LiveTrader:
         senders = [threading.Thread(target=self._sender, daemon=True)
                    for _ in range(max(1, self.size, self.fade_size, self.big_size or 0, self.mid_size or 0,
                                        self.early_max if self.early_frames is not None else 0,
-                                       self.ens_size if self.ens_gap is not None else 0))]
+                                       self.ens_size if self.ens_gap is not None else 0,
+                                       self.explore_max if self.explore else 0))]
         for sender in senders:
             sender.start()
         headers = {"User-Agent": USER_AGENT, "Accept": "text/event-stream"}
