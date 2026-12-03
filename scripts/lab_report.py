@@ -46,13 +46,12 @@ if len(pnl):
             print(f"  last {w} rounds: P10 {10 * pnl[-w:].mean():+.2f}")
 
 data = Path(a.data)
+# Round outcomes from the same journal lines (covers any window; the raw files rotate hourly).
 ends = []
-for f in sorted(glob.glob(str(data / "raw/*/*.jsonl")))[-4:]:
-    for line in open(f):
-        if '"event":"game"' in line[:80] and '"dropping":false' in line:
-            d = json.loads(line)
-            if d["t"] >= a.since and d["data"].get("last_bucket"):
-                ends.append((d["t"], d["data"]["last_bucket"]))
+for line in out.splitlines():
+    m = re.match(r"([\d.]+) .*landed (\w+):", line)
+    if m:
+        ends.append((float(m.group(1)), m.group(2)))
 ends.sort()
 et = [e[0] for e in ends]
 by = {}
