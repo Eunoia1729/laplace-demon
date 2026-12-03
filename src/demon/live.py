@@ -32,9 +32,9 @@ B_LMSR = 7.0  # the game's LMSR liquidity
 # underconfident in some places and the market price carries information it lacks.
 # Share counts learned offline (GRPO on 9,007 recorded drops, fills fitted to the E21 exploration
 # run), by depth band (rows: 0.25, 0.5, 0.75, 0.9) and recalibrated gap (columns: 0.05, 0.1, 0.15, 0.2, 0.3),
-# capped at 4 shares.
+# capped at --explore-max (E22 used 4, E23 the full table).
 SIZE_DEPTHS, SIZE_GAPS = (0.25, 0.5, 0.75, 0.9), (0.05, 0.1, 0.15, 0.2, 0.3)
-SIZE_TABLE = ((0, 1, 1, 4, 4), (1, 1, 3, 4, 4), (1, 3, 3, 4, 4), (1, 3, 3, 4, 4))
+SIZE_TABLE = ((0, 1, 1, 5, 5), (1, 1, 3, 5, 5), (1, 3, 3, 5, 5), (1, 3, 3, 5, 5))
 
 
 def table_size(depth: float, gap: float) -> int:
@@ -395,7 +395,7 @@ class LiveTrader:
         if gap < self.explore_min_gap or not (self.agent.min_cost <= cost <= self.max_cost):
             return
         if self.size_table:
-            k, prob = table_size(depth, gap), 1.0
+            k, prob = min(table_size(depth, gap), self.explore_max), 1.0
         else:
             k = self.rng.randint(1, self.explore_max) if self.rng.random() < self.explore_prob else 0
             prob = self.explore_prob / self.explore_max if k else 1 - self.explore_prob
