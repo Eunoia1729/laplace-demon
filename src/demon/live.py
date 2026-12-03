@@ -30,6 +30,19 @@ B_LMSR = 7.0  # the game's LMSR liquidity
 # P(left) = sigmoid(a + b*logit(belief) + c*logit(price_left)) by depth (y / last row), fitted by
 # logistic regression on 265,864 chunks of 10,665 rounds (2026-12-01/02). Our forecast alone is
 # underconfident in some places and the market price carries information it lacks.
+# Share counts learned offline (GRPO on 9,007 recorded drops, fills fitted to the E21 exploration
+# run), by depth band (rows: 0.25, 0.5, 0.75, 0.9) and recalibrated gap (columns: 0.05, 0.1, 0.15, 0.2, 0.3),
+# capped at 4 shares.
+SIZE_DEPTHS, SIZE_GAPS = (0.25, 0.5, 0.75, 0.9), (0.05, 0.1, 0.15, 0.2, 0.3)
+SIZE_TABLE = ((0, 1, 1, 4, 4), (1, 1, 3, 4, 4), (1, 3, 3, 4, 4), (1, 3, 3, 4, 4))
+
+
+def table_size(depth: float, gap: float) -> int:
+    i = sum(depth >= d for d in SIZE_DEPTHS) - 1
+    j = sum(gap >= g for g in SIZE_GAPS) - 1
+    return SIZE_TABLE[i][j] if i >= 0 and j >= 0 else 0
+
+
 ENSEMBLE = [(0.25, -0.071, 0.612, 0.590), (0.5, -0.087, 0.576, 0.750), (0.75, -0.063, 0.565, 0.700),
             (0.9, -0.038, 0.679, 0.591), (9.9, -0.079, 0.799, 0.532)]
 
@@ -112,7 +125,7 @@ class LiveTrader:
                  early_frames=None, early_min=0.6, early_shrink=0.85, early_margin=0.03, early_max=10, gap_rule=None, ensemble=False, max_cost=1.0,
                  ens_gap=None, ens_size=2, ens_min_depth=0.25, ens_max_depth=0.75, ens_max_spend=2.0,
                  explore=False, explore_prob=0.3, explore_max=5, explore_min_gap=0.05, explore_min_depth=0.25,
-                 explore_spend=4.0, seed=None):
+                 explore_spend=4.0, seed=None, size_table=False):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -158,6 +171,7 @@ class LiveTrader:
         self.explore, self.explore_prob, self.explore_max = explore, explore_prob, explore_max
         self.explore_min_gap, self.explore_min_depth, self.explore_spend = explore_min_gap, explore_min_depth, explore_spend
         self.rng = random.Random(seed)
+        self.size_table = size_table  # explore mode with SIZE_TABLE instead of random sizes
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -380,8 +394,11 @@ class LiveTrader:
         cost = c[side]
         if gap < self.explore_min_gap or not (self.agent.min_cost <= cost <= self.max_cost):
             return
-        k = self.rng.randint(1, self.explore_max) if self.rng.random() < self.explore_prob else 0
-        prob = self.explore_prob / self.explore_max if k else 1 - self.explore_prob
+        if self.size_table:
+            k, prob = table_size(depth, gap), 1.0
+        else:
+            k = self.rng.randint(1, self.explore_max) if self.rng.random() < self.explore_prob else 0
+            prob = self.explore_prob / self.explore_max if k else 1 - self.explore_prob
         points, n = self.me.get("points", 0.0), 0
         for _ in range(k):
             if points - cost < self.min_points or self.explore_spent + cost > self.explore_spend:
