@@ -75,11 +75,12 @@ for line in open(f):
         lb = line
 if lb:
     g = json.loads(lb)["data"]
-    hour = g["hour"]
-    mine = [r for r in hour if r.get("me")]
-    print("hourly #5 has %.0f; #10 has %.0f; us: %s" % (
-        hour[4]["points"] if len(hour) > 4 else float("nan"), hour[-1]["points"],
-        f"#{mine[0]['rank']} with {mine[0]['points']:.1f}" if mine else "not in top 10"))
+    hour = g.get("hour")
+    if hour:  # the server stopped sending the last-hour board on 2026-12-03 ~03:00 UTC
+        mine = [r for r in hour if r.get("me")]
+        print("hourly #5 has %.0f; #10 has %.0f; us: %s" % (
+            hour[4]["points"] if len(hour) > 4 else float("nan"), hour[-1]["points"],
+            f"#{mine[0]['rank']} with {mine[0]['points']:.1f}" if mine else "not in top 10"))
     me = [r for r in g["around_me"] if r.get("me")]
     if me:
         print(f"overall: #{me[0]['rank']} with {me[0]['points']:.2f}")
