@@ -101,7 +101,9 @@ def paired_blocks(lab_t, lab_v, bot):
 
 def read_table(path):
     pf = json.loads(Path(path).read_text())
-    return tuple(pf["depths"]), tuple(pf["gaps"]), [list(r) for r in pf["table"]]
+    tab = pf["table"]
+    tab = {k: [list(r) for r in v] for k, v in tab.items()} if isinstance(tab, dict) else [list(r) for r in tab]
+    return tuple(pf["depths"]), tuple(pf["gaps"]), tab
 
 
 def write_table(path, depths, gaps, table):
@@ -115,6 +117,14 @@ def strategy(unit_text):
     if "--react-price" in unit_text:
         flags.append("--react-price")
     return " ".join(flags)
+
+
+def bot_view(table):
+    """What EunoiaBot gets: the per-source tables only if it also decides on price events (its trader then
+    runs code that reads them); otherwise just the game-event table."""
+    if isinstance(table, dict) and "--react-price" not in UNIT_FILE.read_text():
+        return table["game"]
+    return table
 
 
 def bot_is_table():
@@ -163,10 +173,10 @@ def main():
             note(step="challenger promoted", table=champ, **info)
             if bot_is_table():
                 shutil.copy(BOTDATA / "policy.json", OUT / f"bot_policy_{int(now)}.json")
-                write_table(BOTDATA / "policy.json", depths, gaps, champ)
+                write_table(BOTDATA / "policy.json", depths, gaps, bot_view(champ))
                 note(step="bot table updated", table=champ)
                 cap = re.search(r"--explore-max (\d+)", UNIT_FILE.read_text())
-                if cap and max(map(max, champ)) > int(cap.group(1)):
+                if cap and max(map(max, lp.for_src(champ, "game"))) > int(cap.group(1)):
                     set_unit(UNIT_FILE.read_text().replace(cap.group(0), "--explore-max 10"))
                     note(step="bot share cap raised to 10")
             ch = None
@@ -205,7 +215,7 @@ def main():
             LEGACY.write_text(old)
             ls = bot_rounds(now - 24 * 3600)
             base = lp.wstat([x[1] for x in ls], np.ones(len(ls)))
-            write_table(BOTDATA / "policy.json", depths, gaps, champ)
+            write_table(BOTDATA / "policy.json", depths, gaps, bot_view(champ))
             new_unit = re.sub(r"(ExecStart=\S+ --data data trade --name EunoiaBot --policy \S+).*",
                               lambda m: m.group(1) + " " + TABLE_ARGS, old)
             set_unit(new_unit)
@@ -254,6 +264,8 @@ def main():
             base = lp.wstat([x[1] for x in ls], np.ones(len(ls)))
             new_unit = re.sub(r" --forecast \w+| --react-price", "", old)
             new_unit = re.sub(r"(ExecStart=.*)", lambda m: m.group(1) + " " + lab_fc, new_unit, count=1)
+            write_table(BOTDATA / "policy.json", depths, gaps,
+                        champ if "--react-price" in lab_fc else lp.for_src(champ, "game"))
             set_unit(new_unit)
             state.update(fc_switched_at=now, fc_base=list(base))
             note(step="bot forecast switched", base_p10=base, **info)

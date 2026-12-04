@@ -96,7 +96,7 @@ def load(decisions, buys, journal, since, budget=DEFAULT_BUDGET):
                          paid=sum(b["price"] for b in got), pnl=len(got) * won - sum(b["price"] for b in got),
                          capn=int(max(0.0, room) // cost) if cost > 0 else 0,
                          depth=d["depth"], gap=d["gap"], cost=cost, frame=d["frame"], rnd=i, land_t=lands[i][0],
-                         support=d.get("support", True), tw=1.0))
+                         support=d.get("support", True), src=d.get("src", "game"), tw=1.0))
     return rows
 
 
@@ -134,7 +134,15 @@ class Model:
         return v
 
 
+def for_src(tab, src):
+    """A policy's table for decisions from this source: one table, or {"game": ..., "price": ...}."""
+    if isinstance(tab, dict):
+        return tab[src] if src in tab else tab["game"]
+    return tab
+
+
 def table_k(r, tab, depths=DEPTHS, gaps=GAPS):
+    tab = for_src(tab, r.get("src", "game"))
     i, j = cell(r["depth"], r["gap"], depths, gaps)
     return tab[i][j] if (j >= 0 and r["support"] and r["frame"] > 6 and r["cost"] >= 0.15) else 0
 
@@ -165,6 +173,15 @@ def diff(rows, model, tab_a, tab_b, depths=DEPTHS, gaps=GAPS):
 
 
 def relearn(rows, model, table, depths=DEPTHS, gaps=GAPS, kmax=10, min_n=30, z=2.0, verbose=False):
+    """Re-learn a table cell by cell; a {"game": ..., "price": ...} policy is re-learned per decision source."""
+    if isinstance(table, dict):
+        out = {}
+        for src in table:
+            if verbose:
+                print(f"-- decisions on {src} events")
+            out[src] = relearn([r for r in rows if r.get("src", "game") == src], model, table[src], depths, gaps,
+                               kmax, min_n, z, verbose)
+        return out
     groups = defaultdict(list)
     for r in rows:
         if r["frame"] <= 6:
@@ -221,7 +238,9 @@ def main():
     depths, gaps, table = DEPTHS, GAPS, [list(r) for r in TABLE]
     if a.current:
         pf = json.loads(Path(a.current).read_text())
-        depths, gaps, table = tuple(pf["depths"]), tuple(pf["gaps"]), [list(r) for r in pf["table"]]
+        tab = pf["table"]
+        table = {k: [list(r) for r in v] for k, v in tab.items()} if isinstance(tab, dict) else [list(r) for r in tab]
+        depths, gaps = tuple(pf["depths"]), tuple(pf["gaps"])
     rows = load(a.decisions, a.buys, a.journal, a.since, a.budget)
     if not rows:
         print("no logged exploration decisions")

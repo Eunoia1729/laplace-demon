@@ -198,6 +198,7 @@ class LiveTrader:
         # explore_wide, that also happens outside the table's support (gap under explore_min_gap, quotes outside
         # min/max cost, frames 0-6), so every limit keeps being re-tested. Each decision logs its probability.
         self.ptable = (SIZE_DEPTHS, SIZE_GAPS, SIZE_TABLE)
+        self.ptable_price = self.ptable  # used for decisions on price events (see --react-price)
         self.policy_file, self.policy_mtime = policy_file, None
         self._load_policy()
         self.explore_eps, self.explore_wide = explore_eps, explore_wide
@@ -243,7 +244,10 @@ class LiveTrader:
             if mtime == self.policy_mtime:
                 return
             pf = json.loads(Path(self.policy_file).read_text())
-            self.ptable = (tuple(pf["depths"]), tuple(pf["gaps"]), tuple(tuple(r) for r in pf["table"]))
+            tab = pf["table"]  # one table, or {"game": table, "price": table} sized separately by decision source
+            game, price = (tab["game"], tab.get("price", tab["game"])) if isinstance(tab, dict) else (tab, tab)
+            self.ptable = (tuple(pf["depths"]), tuple(pf["gaps"]), tuple(tuple(r) for r in game))
+            self.ptable_price = (tuple(pf["depths"]), tuple(pf["gaps"]), tuple(tuple(r) for r in price))
             self.policy_mtime = mtime
             log.info("policy table loaded from %s: %s", self.policy_file, pf["table"])
         except (OSError, ValueError, KeyError) as e:
@@ -476,7 +480,8 @@ class LiveTrader:
             return
         k_pol = None
         if self.size_table:
-            k_pol = min(table_size(depth, gap, *self.ptable), self.explore_max) if support else 0
+            tab = self.ptable_price if self._src == "price" else self.ptable
+            k_pol = min(table_size(depth, gap, *tab), self.explore_max) if support else 0
             k = k_pol
             if support and self.explore_boost_gap is not None and gap >= self.explore_boost_gap:
                 lo = min(self.explore_boost_kmin, self.explore_kmax)
