@@ -220,6 +220,9 @@ class LiveTrader:
         # own belief below it). Small edges, many batches: a replay with one-batch-late fills gave about +0.6 a
         # round at gap 0.04. flow_prob: the chance a round trades flow at all, so the lab can compare whole
         # rounds with and without it. Its spend comes from its own budget, flow_spend_fraction of the points.
+        # flow_gap may be a list: each flow round then draws one of its gaps, to map edge against volume.
+        if flow_gap is not None and not isinstance(flow_gap, (list, tuple)):
+            flow_gap = [flow_gap]
         self.flow_gap, self.flow_prob, self.flow_split = flow_gap, flow_prob, flow_split
         self.flow_spend_fraction = flow_spend_fraction
         self.pid = trader_id(self.data)
@@ -283,6 +286,7 @@ class LiveTrader:
         self.betting_open = False
         self.flow_on = self.flow_gap is not None and self.rng.random() < self.flow_prob
         self.flow_spent, self.flow_n = 0.0, 0
+        self.flow_g = self.rng.choice(self.flow_gap) if self.flow_on else None
         self.recent: list = []  # (time, side, shares) the main strategy just sent, not crowd
         self.agent.reset(np.random.default_rng())
         self.agent.name = "hero"
@@ -580,7 +584,7 @@ class LiveTrader:
         pb = stack_forecast(b, pl, depth, *self.mom) if depth < self.flow_split else b
         gl, gr = pb - cl, 1 - pb - cr
         side, gap, cost = ("left", gl, cl) if gl > gr else ("right", gr, cr)
-        if gap < self.flow_gap or not 0.03 < cost < 0.97:
+        if gap < self.flow_g or not 0.03 < cost < 0.97:
             return
         points = self.me.get("points", 0.0)
         start = self.round_start_points if self.round_start_points is not None else points
@@ -656,7 +660,7 @@ class LiveTrader:
             self.rounds_done += 1
             log.info("round %d landed %s: bought %d (%.2f spent); points %.2f%s",
                      self.rounds_done, bucket, self.round_buys, self.spent, self.me.get("points", float("nan")),
-                     f"; flow {int(self.flow_on)} {self.flow_n}" if self.flow_gap is not None else "")
+                     f"; flow {int(self.flow_on)} {self.flow_n} {self.flow_g}" if self.flow_gap is not None else "")
         self._reset_round()
         if self.max_rounds and self.rounds_done >= self.max_rounds:
             self.stop.set()

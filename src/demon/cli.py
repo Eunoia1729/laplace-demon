@@ -329,8 +329,8 @@ def main(argv=None):
     p.add_argument("--explore-wide", action="store_true", help="--explore-eps also outside the table's limits")
     p.add_argument("--forecast", choices=["ensemble", "stack"], default="ensemble",
                    help="forecast for table/explore buys: belief+price blend, or the stacked model with price and belief moves")
-    p.add_argument("--flow-gap", type=float, default=None,
-                   help="flow taking: on every price event buy 1 share when the forecast beats the quote by this")
+    p.add_argument("--flow-gap", type=lambda v: [float(x) for x in v.split(",")], default=None,
+                   help="flow taking: on every price event buy 1 share when the forecast beats the quote by this (a comma list: one drawn per round)")
     p.add_argument("--flow-prob", type=float, default=1.0, help="chance a round trades flow (A/B within one account)")
     p.add_argument("--flow-split", type=float, default=0.5, help="flow uses the stacked forecast above this depth, the belief below")
     p.add_argument("--flow-spend-fraction", type=float, default=0.08, help="per-round flow spend, as a share of points")
