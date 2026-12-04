@@ -1,8 +1,8 @@
 [Unit]
-Description=Run demon-retrain every 6 hours
+Description=Run demon-retrain every 30 minutes
 
 [Timer]
-OnCalendar=00/6:20
+OnCalendar=*:05/30
 Persistent=true
 
 [Install]

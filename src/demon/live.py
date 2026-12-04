@@ -448,7 +448,8 @@ class LiveTrader:
                                          "belief": round(belief, 4), "forecast": round(pb, 4), "price_left": p["left"],
                                          "cost_left": c["left"], "cost_right": c["right"], "side": side,
                                          "gap": round(gap, 4), "k": k, "prob": prob, "placed": n, "policy_k": k_pol, "support": support,
-                                         "held": dict(self.explore_held), "spent": round(self.explore_spent, 3)}) + "\n")
+                                         "held": dict(self.explore_held), "spent": round(self.explore_spent, 3),
+                                         "budget": self.explore_spend}) + "\n")
         self.explore_held[side] += n
 
     def _ens_buy(self, belief, p, c, depth, frame, points, t):

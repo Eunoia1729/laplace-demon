@@ -1,22 +1,24 @@
-"""Re-learn the size table from logged exploration (the learning loop's offline step).
+"""Re-learn and score size tables from logged exploration (the learning loop's offline step).
 
     journalctl -u eunoialab -o short-unix --since @T0 > /tmp/j.txt
     python scripts/learn_policy.py --decisions lab/live/decisions.jsonl --buys lab/live/buys.jsonl \
-        --journal /tmp/j.txt --since T0 [--current lab/policy.json] --out lab/policy_candidate.json
+        --journal /tmp/j.txt --since T0 [--current lab/policy.json] [--candidate other.json] [--out new.json]
 
-Every "explore" decision logs the share count k it took and the probability of that choice, so the value
-of any share count in any cell can be estimated without a fill model, by inverse propensity weighting
-(self-normalised). The new table takes, cell by cell, the share count with the best estimate, but only
-moves away from the current count when the gain is at least `--z` standard errors and both counts have
-`--min-n` samples. Cells outside the current support (gap below the first column, cheap quotes, the
-opening frames) are reported as candidates for widening. Finally the new table and any challengers are
-compared with the current one on the same logged rounds (paired, so the difference has a small s.e.).
-With --half-life older decisions count less; with --promote the output is written only on a clear win,
-which is what the 6-hourly retrain job (scripts/retrain.sh) relies on.
+Estimator: doubly robust. Every "explore" decision logs the share count k it took and that choice's
+probability. Whether the chosen side won is known whatever k was, so the value of any other count k' at the
+same moment is modelled directly as  n(k') * (won - cost - premium(k')), where n(k') is k' cut to what the
+round's spend budget allowed and premium() is a small regression of fill price over the quote fitted on the
+logged fills. The IPS term  1[k == k'] / prob * (pnl - model(k))  then removes the model's bias, and since
+it only carries price errors (not the win/loss coin flip) the estimate is several times tighter than plain
+IPS. On E21, split by rounds, differences between tables came out with s.e. 0.4-0.7 P10 against 1-2 for IPS.
+
+The new table takes, cell by cell, the share count with the best estimate, moving away from the current
+count only when the gain is at least `--z` s.e. and the new count was actually tried `--min-n` times.
 """
 import argparse
 import bisect
 import json
+import os
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -26,6 +28,7 @@ import numpy as np
 DEPTHS = (0.25, 0.5, 0.75, 0.9)
 GAPS = (0.05, 0.1, 0.15, 0.2, 0.3)
 TABLE = ((0, 1, 1, 5, 5), (1, 1, 3, 5, 5), (1, 3, 3, 5, 5), (1, 3, 3, 5, 5))
+DEFAULT_BUDGET = 10.0  # per-round explore spend of runs that predate the "budget" field
 
 
 def cell(depth, gap, depths, gaps):
@@ -34,79 +37,134 @@ def cell(depth, gap, depths, gaps):
     return i, j  # j = -1: below the first gap column
 
 
-def load(a):
+def lines_since(path, since):
+    """Lines of a time-ordered JSONL log with "t" >= since, found by bisecting on byte offsets (the logs are
+    large and the VM is slow)."""
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        lo, hi = 0, size
+        while hi - lo > 1 << 16:
+            mid = (lo + hi) // 2
+            f.seek(mid)
+            f.readline()
+            line = f.readline()
+            try:
+                t = json.loads(line)["t"]
+            except (ValueError, KeyError):
+                lo = mid
+                continue
+            if t < since:
+                lo = mid
+            else:
+                hi = mid
+        f.seek(lo)
+        if lo:
+            f.readline()
+        for line in f:
+            yield line
+
+
+def load(decisions, buys, journal, since, budget=DEFAULT_BUDGET):
     lands = []
-    for line in open(a.journal):
+    for line in open(journal):
         m = re.match(r"([\d.]+) .*landed (\w+):", line)
-        if m and float(m.group(1)) >= a.since:
+        if m and float(m.group(1)) >= since:
             lands.append((float(m.group(1)), m.group(2)))
     lt = [x[0] for x in lands]
     fills = defaultdict(list)
-    for line in open(a.buys):
+    for line in lines_since(buys, since):
+        if b'"explore"' not in line:
+            continue
         b = json.loads(line)
-        if b.get("kind") == "explore" and b.get("ok") and b["t"] >= a.since:
+        if b.get("kind") == "explore" and b.get("ok") and b["t"] >= since:
             fills[(b["frame"], b["side"])].append(b)
     rows = []
-    for line in open(a.decisions):
+    for line in lines_since(decisions, since):
+        if b'"explore"' not in line:
+            continue
         d = json.loads(line)
-        if d.get("kind") != "explore" or d["t"] < a.since or "prob" not in d:
+        if d.get("kind") != "explore" or d["t"] < since or "prob" not in d:
             continue
         i = bisect.bisect_right(lt, d["t"])
         if i >= len(lands):
             continue
-        won = float(lands[i][1] == d["side"])
         got = [b for b in fills.get((d["frame"], d["side"]), []) if 0 <= b["t"] - d["t"] < 3] if d["placed"] else []
         cost = d["cost_left"] if d["side"] == "left" else d["cost_right"]
-        rows.append(dict(t=d["t"], k=d["k"], prob=d["prob"], pnl=len(got) * won - sum(b["price"] for b in got),
-                         depth=d["depth"], gap=d["gap"], cost=cost, frame=d["frame"], rnd=i,
-                         support=d.get("support", True)))
-    return rows, lands
+        won = float(lands[i][1] == d["side"])
+        room = d.get("budget", budget) - (d["spent"] - d["placed"] * cost)
+        rows.append(dict(t=d["t"], k=d["k"], prob=d["prob"], won=won, placed=d["placed"], got=len(got),
+                         paid=sum(b["price"] for b in got), pnl=len(got) * won - sum(b["price"] for b in got),
+                         capn=int(max(0.0, room) // cost) if cost > 0 else 0,
+                         depth=d["depth"], gap=d["gap"], cost=cost, frame=d["frame"], rnd=i, land_t=lands[i][0],
+                         support=d.get("support", True), tw=1.0))
+    return rows
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--decisions", required=True)
-    ap.add_argument("--buys", required=True)
-    ap.add_argument("--journal", required=True, help="journalctl -o short-unix output for the trading unit")
-    ap.add_argument("--since", type=float, default=0)
-    ap.add_argument("--current", help="current policy JSON (default: the built-in table)")
-    ap.add_argument("--out")
-    ap.add_argument("--candidate", action="append", default=[],
-                    help="also score this policy JSON (a challenger) against the current one; repeatable")
-    ap.add_argument("--half-life", type=float, default=0,
-                    help="hours; weight each decision by 0.5 ** (age / half-life), so the table tracks a drifting market (0 = equal weights)")
-    ap.add_argument("--promote", action="store_true",
-                    help="write --out only if the best of the re-learned table and the challengers beats the current one by --z s.e.")
-    ap.add_argument("--history", help="append a one-line JSON summary of this run here")
-    ap.add_argument("--export-rounds", help="write per-round IPS values (current, re-learned, challengers) with landing times, as JSON")
-    ap.add_argument("--kmax", type=int, default=8)
-    ap.add_argument("--min-n", type=int, default=30)
-    ap.add_argument("--z", type=float, default=2.0)
-    a = ap.parse_args()
-    depths, gaps, table = DEPTHS, GAPS, [list(r) for r in TABLE]
-    if a.current:
-        pf = json.loads(Path(a.current).read_text())
-        depths, gaps, table = tuple(pf["depths"]), tuple(pf["gaps"]), [list(r) for r in pf["table"]]
-    rows, lands = load(a)
-    if not rows:
-        print("no logged exploration decisions")
-        return
-    tmax = max(r["t"] for r in rows)
+class Model:
+    """Fill price over the quote, linear in (shares - 1, depth, quote, gap); and the fill rate."""
+
+    def __init__(self, rows):
+        X, y, w, fr = [], [], [], []
+        for r in rows:
+            if r["got"]:
+                X.append([1, r["placed"] - 1, r["depth"], r["cost"], r["gap"]])
+                y.append(r["paid"] / r["got"] - r["cost"])
+                w.append(r["tw"])
+            if r["placed"]:
+                fr.append(r["got"] / r["placed"])
+        if len(X) < 20:
+            self.beta, self.fill = np.array([0.125, 0.015, 0.003, -0.177, 0.488]), 1.0  # E21 fit
+        else:
+            sw = np.sqrt(np.array(w))[:, None]
+            self.beta = np.linalg.lstsq(np.array(X) * sw, np.array(y) * sw[:, 0], rcond=None)[0]
+            self.fill = float(np.mean(fr)) if fr else 1.0
+
+    def value(self, r, k):
+        n = r["placed"] if k == r["k"] else min(k, r["capn"])
+        if n <= 0:
+            return 0.0
+        prem = self.beta @ np.array([1, n - 1, r["depth"], r["cost"], r["gap"]])
+        return self.fill * n * (r["won"] - r["cost"] - prem)
+
+    def dr(self, r, k):
+        """Doubly robust value of taking k shares at this logged decision."""
+        v = self.value(r, k)
+        if r["k"] == k:
+            v += (r["pnl"] - self.value(r, r["k"])) / r["prob"]
+        return v
+
+
+def table_k(r, tab, depths=DEPTHS, gaps=GAPS):
+    i, j = cell(r["depth"], r["gap"], depths, gaps)
+    return tab[i][j] if (j >= 0 and r["support"] and r["frame"] > 6 and r["cost"] >= 0.15) else 0
+
+
+def per_round(rows, model, tab, depths=DEPTHS, gaps=GAPS):
+    """Doubly robust value of following `tab` (0 outside its support), summed per round: {round: (value, weight)}."""
+    out = {}
     for r in rows:
-        r["tw"] = 0.5 ** ((tmax - r["t"]) / 3600 / a.half_life) if a.half_life > 0 else 1.0
-    print(f"decisions {len(rows)}, rounds {len({r['rnd'] for r in rows})}, "
-          f"with k>0 {sum(r['k'] > 0 for r in rows)}, pnl {sum(r['pnl'] for r in rows):+.1f}")
+        v, w = out.get(r["rnd"], (0.0, r["tw"]))
+        out[r["rnd"]] = (v + model.dr(r, table_k(r, tab, depths, gaps)), w)
+    return out
 
-    def est(rs, k):
-        """Self-normalised IPS estimate of the value per decision of always taking k, with its s.e."""
-        w = np.array([r["tw"] * (r["k"] == k) / r["prob"] for r in rs])
-        if w.sum() == 0:
-            return np.nan, np.nan, 0
-        v = np.array([r["pnl"] for r in rs])
-        m = (w * v).sum() / w.sum()
-        se = np.sqrt(((w * (v - m)) ** 2).sum()) / w.sum()
-        return m, se, int((w > 0).sum())
 
+def wstat(v, w):
+    """Weighted mean and s.e., in P10 units."""
+    v, w = np.asarray(v, float), np.asarray(w, float)
+    m = (w * v).sum() / w.sum()
+    return 10 * m, 10 * np.sqrt((w ** 2 * (v - m) ** 2).sum()) / w.sum()
+
+
+def diff(rows, model, tab_a, tab_b, depths=DEPTHS, gaps=GAPS):
+    """Per-round values of tab_a minus tab_b, with weights and landing times, aligned by round."""
+    a, b = per_round(rows, model, tab_a, depths, gaps), per_round(rows, model, tab_b, depths, gaps)
+    land = {r["rnd"]: r["land_t"] for r in rows}
+    keys = sorted(a)
+    return (np.array([a[x][0] - b[x][0] for x in keys]), np.array([a[x][1] for x in keys]),
+            np.array([land[x] for x in keys]))
+
+
+def relearn(rows, model, table, depths=DEPTHS, gaps=GAPS, kmax=8, min_n=30, z=2.0, verbose=False):
     groups = defaultdict(list)
     for r in rows:
         if r["frame"] <= 6:
@@ -116,71 +174,73 @@ def main():
         else:
             key = cell(r["depth"], r["gap"], depths, gaps)
         groups[key].append(r)
-    new = [row[:] for row in table]
-    print("\ncell (depth row, gap col): current k -> best k  [estimate ± s.e. per decision, n]")
+    new = [list(row) for row in table]
+    if verbose:
+        print("cell (depth row, gap col): current k -> best k  [gain ± s.e. per decision; times tried]")
     for key in sorted(groups, key=str):
         rs = groups[key]
-        ests = {k: est(rs, k) for k in range(a.kmax + 1)}
-        ok = {k: e for k, e in ests.items() if e[2] >= a.min_n}
-        if not ok:
-            continue
-        kb = max(ok, key=lambda k: ok[k][0])
-        in_table = len(key) == 2 and key[1] >= 0 and isinstance(key[0], (int, np.integer))
+        w = np.array([r["tw"] for r in rs])
+        in_table = len(key) == 2 and isinstance(key[0], (int, np.integer)) and key[1] >= 0
         cur = table[key[0]][key[1]] if in_table else 0
-        ec = ests.get(cur, (np.nan, np.nan, 0))
-        gain = ok[kb][0] - ec[0]
-        se = np.hypot(ok[kb][1], ec[1]) if ec[2] else np.inf
-        move = ec[2] >= a.min_n and kb != cur and gain >= a.z * se
-        tag = "CHANGE" if move and in_table else ("widen?" if move else "")
-        print(f"  {str(key):14s} {cur} -> {kb}  [{ok[kb][0]:+.3f} ± {ok[kb][1]:.3f}, n={ok[kb][2]}; "
-              f"current {ec[0]:+.3f} ± {ec[1]:.3f}, n={ec[2]}] {tag}")
+        base = np.array([model.dr(r, cur) for r in rs])
+        best = None
+        for k in range(kmax + 1):
+            tried = sum(r["k"] == k for r in rs)
+            if k == cur or tried < min_n:
+                continue
+            d = np.array([model.dr(r, k) for r in rs]) - base
+            m, se = wstat(d, w)
+            if best is None or m > best[1]:
+                best = (k, m / 10, se / 10, tried)
+        if best is None:
+            continue
+        move = best[1] >= z * best[2] and best[1] > 0
+        if verbose:
+            tag = ("CHANGE" if in_table else "widen?") if move else ""
+            print(f"  {str(key):14s} {cur} -> {best[0]}  [{best[1]:+.3f} ± {best[2]:.3f}; tried {best[3]}] {tag}")
         if move and in_table:
-            new[key[0]][key[1]] = kb
+            new[key[0]][key[1]] = best[0]
+    return new
 
-    def policy_value(tab):
-        """IPS value (per round) of following `tab` in support and 0 outside, over all logged decisions."""
-        per, rw = defaultdict(float), {}
-        for r in rows:
-            i, j = cell(r["depth"], r["gap"], depths, gaps)
-            k = tab[i][j] if (j >= 0 and r["support"] and r["frame"] > 6 and r["cost"] >= 0.15) else 0
-            per[r["rnd"]] += (r["k"] == k) * r["pnl"] / r["prob"]
-            rw[r["rnd"]] = r["tw"]
-        keys = sorted(per)
-        return np.array([per[x] for x in keys]), np.array([rw[x] for x in keys])
 
-    def wstat(v, w):
-        """Weighted mean per round and its s.e., in P10 units."""
-        m = (w * v).sum() / w.sum()
-        return 10 * m, 10 * np.sqrt((w ** 2 * (v - m) ** 2).sum()) / w.sum()
-
-    xc, w = policy_value(table)
-    vc, sc = wstat(xc, w)
-    print(f"\nIPS P10 (weighted, half-life {a.half_life or 'inf'} h): current {vc:+.2f} ± {sc:.2f}")
-    entries = [("relearned", new)] + [(c, json.loads(Path(c).read_text())["table"]) for c in a.candidate]
-    per_round = {"t": [lands[x][0] for x in sorted({r["rnd"] for r in rows})], "w": w.tolist(), "current": xc.tolist()}
-    best, summary = None, {"t": tmax, "decisions": len(rows), "current": [round(vc, 3), round(sc, 3)]}
-    for name, tab in entries:
-        xn, _ = policy_value(tab)
-        vn, sn = wstat(xn, w)
-        dm, ds = wstat(xn - xc, w)
-        win = tab != table and dm >= a.z * ds
-        print(f"  {name:20s} {vn:+.2f} ± {sn:.2f}   minus current {dm:+.2f} ± {ds:.2f}{'  WINS' if win else ''}")
-        summary[name] = [round(vn, 3), round(dm, 3), round(ds, 3)]
-        per_round[name] = xn.tolist()
-        if win and (best is None or dm > best[1]):
-            best = (name, dm, tab)
-    summary["promoted"] = best[0] if best else None
-    out_tab = best[2] if best else (None if a.promote else new)
-    if a.out and out_tab is not None:
-        Path(a.out).write_text(json.dumps({"depths": depths, "gaps": gaps, "table": out_tab}) + "\n")
-        print("wrote", a.out, f"({best[0]})" if best else "")
-    elif a.promote:
-        print("no promotion: nothing beats the current table by", a.z, "s.e.")
-    if a.export_rounds:
-        Path(a.export_rounds).write_text(json.dumps(per_round))
-    if a.history:
-        with open(a.history, "a") as f:
-            f.write(json.dumps(summary) + "\n")
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--decisions", required=True)
+    ap.add_argument("--buys", required=True)
+    ap.add_argument("--journal", required=True, help="journalctl -o short-unix output for the trading unit")
+    ap.add_argument("--since", type=float, default=0)
+    ap.add_argument("--current", help="current policy JSON (default: the built-in table)")
+    ap.add_argument("--candidate", action="append", default=[], help="also score this policy JSON; repeatable")
+    ap.add_argument("--half-life", type=float, default=0, help="hours; weight decisions by 0.5 ** (age / half-life)")
+    ap.add_argument("--out", help="write the re-learned table here")
+    ap.add_argument("--budget", type=float, default=DEFAULT_BUDGET, help="explore spend per round, for logs without it")
+    ap.add_argument("--kmax", type=int, default=8)
+    ap.add_argument("--min-n", type=int, default=30)
+    ap.add_argument("--z", type=float, default=2.0)
+    a = ap.parse_args()
+    depths, gaps, table = DEPTHS, GAPS, [list(r) for r in TABLE]
+    if a.current:
+        pf = json.loads(Path(a.current).read_text())
+        depths, gaps, table = tuple(pf["depths"]), tuple(pf["gaps"]), [list(r) for r in pf["table"]]
+    rows = load(a.decisions, a.buys, a.journal, a.since, a.budget)
+    if not rows:
+        print("no logged exploration decisions")
+        return
+    tmax = max(r["t"] for r in rows)
+    for r in rows:
+        r["tw"] = 0.5 ** ((tmax - r["t"]) / 3600 / a.half_life) if a.half_life > 0 else 1.0
+    print(f"decisions {len(rows)}, rounds {len({r['rnd'] for r in rows})}, pnl {sum(r['pnl'] for r in rows):+.1f}")
+    model = Model(rows)
+    print("premium model [1, n-1, depth, quote, gap]:", np.round(model.beta, 3), f" fill rate {model.fill:.2f}\n")
+    new = relearn(rows, model, table, depths, gaps, a.kmax, a.min_n, a.z, verbose=True)
+    v, w = zip(*per_round(rows, model, table, depths, gaps).values())
+    print(f"\nDR P10: current {wstat(v, w)[0]:+.2f} ± {wstat(v, w)[1]:.2f}")
+    for name, tab in [("relearned", new)] + [(c, json.loads(Path(c).read_text())["table"]) for c in a.candidate]:
+        d, w, _ = diff(rows, model, tab, table, depths, gaps)
+        print(f"  {name:20s} minus current {wstat(d, w)[0]:+.2f} ± {wstat(d, w)[1]:.2f}")
+    if a.out:
+        Path(a.out).write_text(json.dumps({"depths": depths, "gaps": gaps, "table": new}) + "\n")
+        print("wrote", a.out)
 
 
 if __name__ == "__main__":

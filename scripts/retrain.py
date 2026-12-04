@@ -1,38 +1,45 @@
-"""The learning loop's 6-hourly job: re-learn the size table, promote it on EunoiaLab, and carry clear
-winners over to EunoiaBot.
+"""The learning loop's job, run every 30 minutes: propose tables, test them as data comes in, and promote a
+winner the moment the evidence is decisive, on EunoiaLab and on EunoiaBot.
 
     sudo .venv/bin/python scripts/retrain.py          # run by the demon-retrain systemd timer
 
-1. Lab. learn_policy.py re-learns the table from EunoiaLab's logged exploration of the last WINDOW hours
-   (older decisions weighted down with HALF_LIFE), and scores the re-learned table and every challenger in
-   lab/challengers/*.json against lab/policy.json on the same rounds. A winner by Z s.e. replaces
-   lab/policy.json, which the running lab trader reloads at its next round.
-2. EunoiaBot, while it still runs its hand-built rules ("legacy"). Each retrain compares the lab table's
-   IPS value per round with EunoiaBot's actual points change on the same rounds (matched by landing time).
-   After STREAK retrains in a row with the table ahead by Z s.e., EunoiaBot's unit is switched to the table
-   (data/policy.json, no exploration) and restarted; the old unit is kept next to the repo as eunoiabot.service.legacy.
-3. EunoiaBot on the table. A lab table that beats EunoiaBot's table (both scored on the lab's exploration)
-   by Z s.e. for STREAK retrains in a row is copied to data/policy.json (reloaded without a restart).
-   Rollback: after ROLLBACK_ROUNDS rounds on the table, if EunoiaBot's P10 since the switch is below its
-   legacy P10 before the switch by Z s.e., the legacy unit is restored and the switch is barred for BAR_HOURS.
+Values come from learn_policy.py's doubly robust estimator over EunoiaLab's logged exploration.
 
-Every step is logged to lab/retrain/log.jsonl.
+1. Challenger. With none under test, the table is re-learned from the last WINDOW hours (older decisions
+   weighted down with HALF_LIFE); if that changes any cell, the new table is frozen as the challenger. A JSON
+   dropped into lab/challengers/ (a GRPO run, say) is taken up the same way.
+2. Test. The challenger is scored against lab/policy.json on rounds after it was frozen only, so it is never
+   judged on the data that picked it. The test is sequential with an anytime-valid boundary (a normal-mixture
+   confidence sequence, ALPHA = 0.05): it can be checked every run and stops as soon as the difference is
+   clearly positive (promote: lab/policy.json, reloaded by the trader at its next round, and EunoiaBot's
+   table too once it runs one) or clearly negative (reject), or after MAX_TEST_HOURS.
+3. EunoiaBot, while on its hand-built rules. The lab table's per-round value is paired with EunoiaBot's
+   actual points change on the same rounds (blocks of 20 rounds, matched by landing time) in the same kind of
+   sequential test. When the table is clearly ahead, EunoiaBot's unit is switched to the table (data/policy.json,
+   no exploration) and restarted; the old unit is kept next to the repo as eunoiabot.service.legacy.
+   Rollback: after ROLLBACK_ROUNDS rounds on the table, if EunoiaBot's P10 since the switch is below its legacy
+   P10 by 2 s.e., the legacy unit comes back and the switch is barred for BAR_HOURS.
+
+Every step is logged to lab/retrain/log.jsonl; state is in lab/retrain/state.json.
 """
 import json
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import learn_policy as lp  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 LAB, BOTDATA, OUT = ROOT / "lab", ROOT / "data", ROOT / "lab" / "retrain"
-PY = str(ROOT / ".venv/bin/python")
 UNIT_FILE = Path("/etc/systemd/system/eunoiabot.service")
 LEGACY = ROOT.parent / "eunoiabot.service.legacy"
-WINDOW, HALF_LIFE, Z, STREAK = 72, 24, 2.0, 3
+WINDOW, HALF_LIFE, ALPHA, MAX_TEST_HOURS = 72, 24, 0.05, 48
 ROLLBACK_ROUNDS, BAR_HOURS = 1000, 48
 TABLE_ARGS = ("--min-cost 0.15 --size 0 --explore --size-table --policy-table data/policy.json --explore-max 8 "
               "--explore-eps 0 --explore-min-gap 0.05 --explore-min-depth 0 --explore-spend 15 "
@@ -44,46 +51,59 @@ def sh(*cmd):
 
 
 def note(**kw):
-    kw["t"] = time.time()
+    kw["t"] = round(time.time(), 1)
     with open(OUT / "log.jsonl", "a") as f:
         f.write(json.dumps(kw) + "\n")
     print(json.dumps(kw))
 
 
-def landed(unit, since):
-    """(landing time, points after) for every round of `unit` since `since`."""
+def landed_lines(unit, since):
     out = sh("journalctl", "-u", unit, "-o", "short-unix", "--since", f"@{int(since)}", "--no-pager").stdout
-    return [(float(m.group(1)), float(m.group(2))) for m in
-            re.finditer(r"^([\d.]+) .*landed \w+:.*points ([\d.]+)", out, re.M)]
+    return [line for line in out.splitlines() if " landed " in line]
 
 
 def bot_rounds(since):
     """EunoiaBot's points change per round, keyed by landing time."""
-    ls = landed("eunoiabot", since)
+    ls = [(float(m.group(1)), float(m.group(2))) for m in
+          (re.match(r"([\d.]+) .*landed \w+:.*points ([\d.]+)", x) for x in landed_lines("eunoiabot", since)) if m]
     return [(t, p1 - p0) for (_, p0), (t, p1) in zip(ls, ls[1:])]
 
 
-def wstat(v, w):
-    m = (w * v).sum() / w.sum()
-    return 10 * m, 10 * np.sqrt((w ** 2 * (v - m) ** 2).sum()) / w.sum()
+def sequential(x):
+    """Anytime-valid test of mean(x) against 0: +1 clearly above, -1 clearly below, 0 undecided.
+    Normal-mixture confidence sequence on the running sum, tuned to decide around 500 observations."""
+    x = np.asarray(x, float)
+    n = len(x)
+    if n < 30:
+        return 0, np.nan, np.nan
+    var = x.var(ddof=1) or 1e-9
+    v, rho = n * var, 500 * var
+    radius = np.sqrt((v + rho) * (2 * np.log(1 / ALPHA) + np.log((v + rho) / rho)))
+    s = x.sum()
+    return (1 if s - radius > 0 else -1 if s + radius < 0 else 0), (s - radius) / n, (s + radius) / n
 
 
-def paired(lab_t, lab_v, w, bot):
-    """Lab value minus EunoiaBot's actual change on rounds that landed within 2 s of each other."""
+def paired_blocks(lab_t, lab_v, bot):
+    """Lab value minus EunoiaBot's actual change on rounds landing within 2 s of each other, in blocks of 20
+    rounds (a round's payout can show up in the next round's points line)."""
     bt = np.array([b[0] for b in bot])
-    if not len(bt):
-        return None
+    if len(bt) < 2 or not len(lab_t):
+        return np.array([])
     i = np.clip(np.searchsorted(bt, lab_t), 1, len(bt) - 1)
     j = np.where(np.abs(bt[i - 1] - lab_t) < np.abs(bt[i] - lab_t), i - 1, i)
     ok = np.abs(bt[j] - lab_t) < 2
-    if ok.sum() < 200:
-        return None
-    # Blocks of 20 matched rounds, since a round's payout can show up in the next round's points line.
     d = np.asarray(lab_v)[ok] - np.array([bot[k][1] for k in j[ok]])
-    ww = np.asarray(w)[ok]
     nb = len(d) // 20
-    d, ww = d[:nb * 20].reshape(nb, 20).sum(1) / 20, ww[:nb * 20].reshape(nb, 20).mean(1)
-    return (*wstat(d, ww), int(ok.sum()))
+    return d[:nb * 20].reshape(nb, 20).mean(1)
+
+
+def read_table(path):
+    pf = json.loads(Path(path).read_text())
+    return tuple(pf["depths"]), tuple(pf["gaps"]), [list(r) for r in pf["table"]]
+
+
+def write_table(path, depths, gaps, table):
+    Path(path).write_text(json.dumps({"depths": list(depths), "gaps": list(gaps), "table": table}) + "\n")
 
 
 def bot_is_table():
@@ -100,91 +120,99 @@ def main():
     OUT.mkdir(exist_ok=True)
     (LAB / "challengers").mkdir(exist_ok=True)
     state_f = OUT / "state.json"
-    state = json.loads(state_f.read_text()) if state_f.exists() else {"streak": 0}
+    state = json.loads(state_f.read_text()) if state_f.exists() else {}
     now = time.time()
-    since = max(now - WINDOW * 3600, state.get("data_since", 0))
-    (OUT / "j.txt").write_text(sh("journalctl", "-u", "eunoialab", "-o", "short-unix", "--since",
-                                  f"@{int(since)}", "--no-pager").stdout)
+    since = now - WINDOW * 3600
+    state.setdefault("bot_test_since", since)
+    (OUT / "j.txt").write_text("\n".join(landed_lines("eunoialab", since)) + "\n")
     if not (LAB / "policy.json").exists():
         shutil.copy(ROOT / "scripts" / "default_policy.json", LAB / "policy.json")
-    bot_table = BOTDATA / "policy.json"
-    challengers = [str(p) for p in sorted((LAB / "challengers").glob("*.json"))]
-    if bot_is_table() and bot_table.exists():
-        challengers.append(str(bot_table))
-    cmd = [PY, "scripts/learn_policy.py", "--decisions", "lab/live/decisions.jsonl", "--buys", "lab/live/buys.jsonl",
-           "--journal", str(OUT / "j.txt"), "--since", str(since), "--current", "lab/policy.json",
-           "--half-life", str(HALF_LIFE), "--z", str(Z), "--promote", "--out", str(OUT / "winner.json"),
-           "--history", str(OUT / "history.jsonl"), "--export-rounds", str(OUT / "rounds.json")]
-    for c in challengers:
-        cmd += ["--candidate", c]
-    (OUT / "winner.json").unlink(missing_ok=True)
-    r = sh(*cmd)
-    (OUT / "last_learn.txt").write_text(r.stdout + r.stderr)
-    if r.returncode or not (OUT / "rounds.json").exists():
-        note(step="learn", ok=False, err=(r.stderr or r.stdout)[-500:])
+    depths, gaps, champ = read_table(LAB / "policy.json")
+    rows = lp.load(str(LAB / "live/decisions.jsonl"), str(LAB / "live/buys.jsonl"), str(OUT / "j.txt"), since)
+    if not rows:
+        note(step="learn", action="no exploration data in the window")
+        state_f.write_text(json.dumps(state))
         return
-    summary = json.loads((OUT / "history.jsonl").read_text().splitlines()[-1])
-    if (OUT / "winner.json").exists():
-        shutil.copy(LAB / "policy.json", OUT / f"lab_policy_{int(now)}.json")
-        shutil.copy(OUT / "winner.json", LAB / "policy.json")
-        note(step="lab promote", winner=summary["promoted"], gain=summary[summary["promoted"]][1:],
-             table=json.loads((OUT / "winner.json").read_text())["table"])
-    else:
-        note(step="lab keep", current=summary["current"])
+    tmax = max(r["t"] for r in rows)
+    for r in rows:
+        r["tw"] = 0.5 ** ((tmax - r["t"]) / 3600 / HALF_LIFE)
+    model = lp.Model(rows)
 
-    per = json.loads((OUT / "rounds.json").read_text())
-    lab_t, w = np.array(per["t"]), np.array(per["w"])
-    lab_v = per.get(summary["promoted"]) if summary["promoted"] else per["current"]
-    if time.time() < state.get("barred_until", 0):
+    # 1-2. challenger test
+    ch = state.get("challenger")
+    if ch:
+        test = [dict(r, tw=1.0) for r in rows if r["t"] >= ch["since"]]
+        d = lp.diff(test, model, ch["table"], champ, depths, gaps)[0] if test else np.array([])
+        verdict, lo, hi = sequential(d)
+        info = dict(source=ch["source"], rounds=len(d), lo_p10=round(10 * lo, 3), hi_p10=round(10 * hi, 3))
+        if verdict > 0:
+            shutil.copy(LAB / "policy.json", OUT / f"lab_policy_{int(now)}.json")
+            write_table(LAB / "policy.json", depths, gaps, ch["table"])
+            champ = ch["table"]
+            note(step="challenger promoted", table=champ, **info)
+            if bot_is_table():
+                shutil.copy(BOTDATA / "policy.json", OUT / f"bot_policy_{int(now)}.json")
+                write_table(BOTDATA / "policy.json", depths, gaps, champ)
+                note(step="bot table updated", table=champ)
+            ch = None
+        elif verdict < 0 or now - ch["since"] > MAX_TEST_HOURS * 3600:
+            note(step="challenger rejected" if verdict < 0 else "challenger expired", **info)
+            ch = None
+        else:
+            note(step="challenger under test", **info)
+    if ch is None:
+        new = lp.relearn(rows, model, champ, depths, gaps)
+        fresh = [p for p in sorted((LAB / "challengers").glob("*.json")) if p.name not in state.get("seen", [])]
+        if new != champ:
+            ch = dict(table=new, since=now, source="relearned")
+        elif fresh:
+            state.setdefault("seen", []).append(fresh[0].name)
+            ch = dict(table=read_table(fresh[0])[2], since=now, source=fresh[0].name)
+        if ch:
+            note(step="challenger frozen", source=ch["source"], table=ch["table"], current=champ)
+    state["challenger"] = ch
+
+    # 3. EunoiaBot
+    if now < state.get("barred_until", 0):
         note(step="bot", action="barred after a rollback")
     elif not bot_is_table():
-        cmp = paired(lab_t, lab_v, w, bot_rounds(since))
-        if cmp is None:
-            note(step="bot legacy", action="too few matched rounds")
+        test = [dict(r, tw=1.0) for r in rows if r["t"] >= state["bot_test_since"]]
+        per = lp.per_round(test, model, champ, depths, gaps)
+        land = {r["rnd"]: r["land_t"] for r in test}
+        keys = sorted(per)
+        blocks = paired_blocks(np.array([land[k] for k in keys]), np.array([per[k][0] for k in keys]),
+                               bot_rounds(state["bot_test_since"]))
+        verdict, lo, hi = sequential(blocks)
+        info = dict(blocks=len(blocks), lo_p10=round(10 * lo, 3), hi_p10=round(10 * hi, 3),
+                    mean_p10=round(10 * blocks.mean(), 3) if len(blocks) else None)
+        if verdict > 0:
+            old = UNIT_FILE.read_text()
+            LEGACY.write_text(old)
+            ls = bot_rounds(now - 24 * 3600)
+            base = lp.wstat([x[1] for x in ls], np.ones(len(ls)))
+            write_table(BOTDATA / "policy.json", depths, gaps, champ)
+            new_unit = re.sub(r"(ExecStart=\S+ --data data trade --name EunoiaBot --policy \S+).*",
+                              lambda m: m.group(1) + " " + TABLE_ARGS, old)
+            set_unit(new_unit)
+            state.update(switched_at=now, legacy_p10=list(base))
+            note(step="bot switched to the table", legacy_p10=base, table=champ, **info)
+        elif verdict < 0:
+            state["bot_test_since"] = now
+            note(step="bot legacy test: table clearly behind; test restarted", **info)
         else:
-            ahead = cmp[0] >= Z * cmp[1]
-            state["streak"] = state["streak"] + 1 if ahead else 0
-            note(step="bot legacy", lab_minus_bot=cmp[:2], n=cmp[2], streak=state["streak"])
-            if state["streak"] >= STREAK:
-                old = UNIT_FILE.read_text()
-                LEGACY.write_text(old)
-                ls = bot_rounds(now - 24 * 3600)
-                base = wstat(np.array([x[1] for x in ls]), np.ones(len(ls)))
-                shutil.copy(LAB / "policy.json", bot_table)
-                new = re.sub(r"(ExecStart=\S+ --data data trade --name EunoiaBot --policy \S+).*",
-                             lambda m: m.group(1) + " " + TABLE_ARGS, old)
-                set_unit(new)
-                state.update(streak=0, switched_at=time.time(), legacy_p10=base)
-                note(step="bot switch to table", legacy_p10=base, table=json.loads(bot_table.read_text())["table"])
-    else:
+            note(step="bot legacy test", **info)
+    elif state.get("legacy_p10"):
         ls = bot_rounds(state.get("switched_at", now))
-        if state.get("legacy_p10") and len(ls) >= ROLLBACK_ROUNDS:
-            p10, se = wstat(np.array([x[1] for x in ls]), np.ones(len(ls)))
-            lp, lse = state["legacy_p10"]
-            if p10 < lp - Z * np.hypot(se, lse):
+        if len(ls) >= ROLLBACK_ROUNDS:
+            p10, se = lp.wstat([x[1] for x in ls], np.ones(len(ls)))
+            lp10, lse = state["legacy_p10"]
+            if p10 < lp10 - 2 * np.hypot(se, lse):
                 set_unit(LEGACY.read_text())
-                state.update(streak=0, barred_until=time.time() + BAR_HOURS * 3600, legacy_p10=None)
-                note(step="bot rollback", table_p10=[p10, se], legacy_p10=[lp, lse], rounds=len(ls))
-                state_f.write_text(json.dumps(state))
-                return
-            if len(ls) >= 3 * ROLLBACK_ROUNDS:
-                state["legacy_p10"] = None  # the table has held up; stop comparing with the old rules
-                note(step="bot table confirmed", table_p10=[p10, se], legacy_p10=[lp, lse])
-        lab_tab = json.loads((LAB / "policy.json").read_text())["table"]
-        bot_tab = json.loads(bot_table.read_text())["table"]
-        if lab_tab == bot_tab:
-            state["streak"] = 0
-            note(step="bot table", action="same as lab")
-        else:
-            d = np.array(lab_v) - np.array(per[str(bot_table)])
-            m, se = wstat(d, w)
-            state["streak"] = state["streak"] + 1 if m >= Z * se else 0
-            note(step="bot table", lab_minus_bot=[m, se], streak=state["streak"])
-            if state["streak"] >= STREAK:
-                shutil.copy(bot_table, OUT / f"bot_policy_{int(now)}.json")
-                shutil.copy(LAB / "policy.json", bot_table)
-                state["streak"] = 0
-                note(step="bot table update", table=lab_tab)
+                state.update(barred_until=now + BAR_HOURS * 3600, legacy_p10=None, bot_test_since=now)
+                note(step="bot rolled back to legacy", table_p10=[p10, se], legacy_p10=[lp10, lse], rounds=len(ls))
+            elif len(ls) >= 3 * ROLLBACK_ROUNDS:
+                state["legacy_p10"] = None
+                note(step="bot table confirmed", table_p10=[p10, se], legacy_p10=[lp10, lse])
     state_f.write_text(json.dumps(state))
 
 
