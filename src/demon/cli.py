@@ -321,7 +321,7 @@ def main(argv=None):
     p.add_argument("--explore-max", type=int, default=5)
     p.add_argument("--explore-min-gap", type=float, default=0.05)
     p.add_argument("--explore-min-depth", type=float, default=0.25)
-    p.add_argument("--explore-spend", type=float, default=4.0, help="per-round budget for exploration buys")
+    p.add_argument("--explore-spend", type=float, default=4.0, help="per-round budget for table/exploration buys; 0 = --spend-fraction of the points at round start")
     p.add_argument("--size-table", action="store_true", help="with --explore: size by the learned table instead of at random")
     p.add_argument("--policy-table", help="JSON size table {depths, gaps, table} replacing the built-in one")
     p.add_argument("--explore-eps", type=float, default=0.0, help="with --size-table: chance of a random share count instead")

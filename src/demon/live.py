@@ -414,6 +414,14 @@ class LiveTrader:
             "cost_left": c["left"], "cost_right": c["right"], "wanted": sides, "placed": placed,
             "think_ms": round((time.perf_counter() - t0) * 1000, 1), "dry": self.dry}) + "\n")
 
+    def explore_budget(self, points):
+        """Per-round spend limit for table/explore buys: --explore-spend points, or with --explore-spend 0,
+        --spend-fraction of the points held at the start of the round."""
+        if self.explore_spend and self.explore_spend > 0:
+            return self.explore_spend
+        start = self.round_start_points if self.round_start_points is not None else points
+        return (self.spend_fraction or 0.08) * start
+
     def _explore(self, belief, p, c, x, y, frontier, frame, t):
         if frame < self.explore_next:
             return
@@ -448,8 +456,9 @@ class LiveTrader:
             k = self.rng.randint(1, self.explore_max) if self.rng.random() < self.explore_prob else 0
             prob = self.explore_prob / self.explore_max if k else 1 - self.explore_prob
         points, n = self.me.get("points", 0.0), 0
+        budget = self.explore_budget(points)
         for _ in range(k):
-            if points - cost < self.min_points or self.explore_spent + cost > self.explore_spend:
+            if points - cost < self.min_points or self.explore_spent + cost > budget:
                 break
             points -= cost
             self.explore_spent += cost
@@ -462,7 +471,7 @@ class LiveTrader:
                                          "cost_left": c["left"], "cost_right": c["right"], "side": side,
                                          "gap": round(gap, 4), "k": k, "prob": prob, "placed": n, "policy_k": k_pol, "support": support,
                                          "held": dict(self.explore_held), "spent": round(self.explore_spent, 3),
-                                         "budget": self.explore_spend}) + "\n")
+                                         "budget": round(budget, 2)}) + "\n")
         self.explore_held[side] += n
 
     def _ens_buy(self, belief, p, c, depth, frame, points, t):
