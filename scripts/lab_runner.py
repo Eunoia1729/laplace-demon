@@ -28,7 +28,6 @@ BASE = (f"{ROOT}/.venv/bin/demon --data lab trade --name EunoiaLab --policy data
 REPORTS = [
     ["scripts/lab_report.py", "--unit", UNIT, "--data", "lab", "--since", "{t0}"],
     ["scripts/early_check.py", "lab", "{t0}"],
-    ["gap_fine.py", "lab", "{t0}", "9999999999"],
 ]
 
 
