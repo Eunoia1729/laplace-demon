@@ -4,7 +4,8 @@
         .venv/bin/python scripts/lab_runner.py
 
 lab/queue.jsonl holds one experiment per line: {"id": "E13", "args": "--size 1 ...", "rounds": 300}
-and optionally "abort_below" (stop early if the account falls under that many points). The
+and optionally "abort_below" (stop early if the account falls under that many points) and "duty"
+([minutes on, minutes off]: trade only in the first part of each cycle, leaving EunoiaBot hours alone). The
 runner points the eunoialab service at BASE + args (a systemd drop-in), restarts it, waits
 for that many rounds, then appends the reports to lab/results.jsonl and moves on. With
 nothing left to run it stops the service, so EunoiaLab never trades between experiments,
@@ -62,8 +63,19 @@ def run(e):
     sh("systemctl", "restart", UNIT)
     t0 = time.time()
     status = "done"
+    duty = e.get("duty")  # [minutes on, minutes off]: EunoiaLab trades only in the "on" part of each cycle
     while True:
         time.sleep(60)
+        if duty:
+            on = (time.time() - t0) / 60 % sum(duty) < duty[0]
+            active = sh("systemctl", "is-active", UNIT).stdout.strip() == "active"
+            if on != active:
+                sh("systemctl", "start" if on else "stop", UNIT)
+            if not on:
+                if not any(l.strip() and json.loads(l)["id"] == e["id"] for l in QUEUE.read_text().splitlines()):
+                    status = "removed from the queue"
+                    break
+                continue
         n, pts = rounds_and_points(t0)
         if n >= e.get("rounds", 300):
             break
