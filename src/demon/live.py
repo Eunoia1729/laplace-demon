@@ -146,7 +146,8 @@ class LiveTrader:
                  ens_gap=None, ens_size=2, ens_min_depth=0.25, ens_max_depth=0.75, ens_max_spend=2.0,
                  explore=False, explore_prob=0.3, explore_max=5, explore_min_gap=0.05, explore_min_depth=0.25,
                  explore_spend=4.0, seed=None, size_table=False, policy_file=None, explore_eps=0.0, explore_kmax=None,
-                 explore_wide=False, forecast="ensemble", react_price=False, explore_boost_gap=None, explore_boost_kmin=5, explore_cheap_eps=None):
+                 explore_wide=False, forecast="ensemble", react_price=False, explore_boost_gap=None, explore_boost_kmin=5, explore_cheap_eps=None,
+                 flow_gap=None, flow_prob=1.0, flow_split=0.5, flow_spend_fraction=0.08):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -214,6 +215,13 @@ class LiveTrader:
         self.explore_boost_gap, self.explore_boost_kmin, self.explore_cheap_eps = (
             explore_boost_gap, explore_boost_kmin, explore_cheap_eps)
         self.explore_kmax = explore_kmax if explore_kmax is not None else explore_max
+        # Flow taking: on every batch's price event, buy one share of the side the forecast beats by flow_gap
+        # (the stacked forecast above flow_split depth, where it was the sharper one in replays; the tracker's
+        # own belief below it). Small edges, many batches: a replay with one-batch-late fills gave about +0.6 a
+        # round at gap 0.04. flow_prob: the chance a round trades flow at all, so the lab can compare whole
+        # rounds with and without it. Its spend comes from its own budget, flow_spend_fraction of the points.
+        self.flow_gap, self.flow_prob, self.flow_split = flow_gap, flow_prob, flow_split
+        self.flow_spend_fraction = flow_spend_fraction
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -273,6 +281,8 @@ class LiveTrader:
         self.ens_spent = 0.0
         self.explore_spent, self.explore_next, self.explore_held = 0.0, 0, {"left": 0, "right": 0}
         self.betting_open = False
+        self.flow_on = self.flow_gap is not None and self.rng.random() < self.flow_prob
+        self.flow_spent, self.flow_n = 0.0, 0
         self.recent: list = []  # (time, side, shares) the main strategy just sent, not crowd
         self.agent.reset(np.random.default_rng())
         self.agent.name = "hero"
@@ -562,6 +572,28 @@ class LiveTrader:
                                          "price_left": p["left"], "cost_left": c["left"], "cost_right": c["right"],
                                          "wanted": [side] * n, "placed": placed, "dry": self.dry}) + "\n")
 
+    def _flow(self, pl, cl, cr, frame, t):
+        if frame <= 6:
+            return
+        b, x, y, f = self.last_state
+        depth = y / self.tracker.engine.board.last_row_y
+        pb = stack_forecast(b, pl, depth, *self.mom) if depth < self.flow_split else b
+        gl, gr = pb - cl, 1 - pb - cr
+        side, gap, cost = ("left", gl, cl) if gl > gr else ("right", gr, cr)
+        if gap < self.flow_gap or not 0.03 < cost < 0.97:
+            return
+        points = self.me.get("points", 0.0)
+        start = self.round_start_points if self.round_start_points is not None else points
+        if points - cost < self.min_points or self.flow_spent + cost > self.flow_spend_fraction * start:
+            return
+        self.flow_spent += cost
+        self.flow_n += 1
+        if not self.dry:
+            self.orders.put((side, frame, cost, "flow"))
+        self.decisions.write(json.dumps({"t": t, "kind": "flow", "frame": frame, "depth": round(depth, 4),
+                                         "belief": round(b, 4), "forecast": round(pb, 4), "price_left": pl,
+                                         "cost_left": cl, "cost_right": cr, "side": side, "gap": round(gap, 4)}) + "\n")
+
     def on_price(self, data: list, t: float):
         """A batch just cleared: [frame, price_left, cost_left, cost_right]. Fade it if the crowd overshot."""
         frame, pl, cl, cr = data
@@ -572,6 +604,8 @@ class LiveTrader:
                 self._explore(b, {"left": pl, "right": round(1 - pl, 4)}, {"left": cl, "right": cr}, x, y, f, frame, t)
             finally:
                 self._src = "game"
+        if self.flow_on and self.betting_open and self.last_state is not None:
+            self._flow(pl, cl, cr, frame, t)
         prev = self.last_batch
         net = mk.infer_net(pl, cl, cr, previous=prev[1] if prev else None)
         self.last_batch = (frame, net) if net is not None else None
@@ -620,8 +654,9 @@ class LiveTrader:
     def _finish(self, bucket):
         if self.began is not None:
             self.rounds_done += 1
-            log.info("round %d landed %s: bought %d (%.2f spent); points %.2f",
-                     self.rounds_done, bucket, self.round_buys, self.spent, self.me.get("points", float("nan")))
+            log.info("round %d landed %s: bought %d (%.2f spent); points %.2f%s",
+                     self.rounds_done, bucket, self.round_buys, self.spent, self.me.get("points", float("nan")),
+                     f"; flow {int(self.flow_on)} {self.flow_n}" if self.flow_gap is not None else "")
         self._reset_round()
         if self.max_rounds and self.rounds_done >= self.max_rounds:
             self.stop.set()
