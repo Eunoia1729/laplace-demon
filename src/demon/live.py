@@ -37,10 +37,10 @@ SIZE_DEPTHS, SIZE_GAPS = (0.25, 0.5, 0.75, 0.9), (0.05, 0.1, 0.15, 0.2, 0.3)
 SIZE_TABLE = ((0, 1, 1, 5, 5), (1, 1, 3, 5, 5), (1, 3, 3, 5, 5), (1, 3, 3, 5, 5))
 
 
-def table_size(depth: float, gap: float) -> int:
-    i = max(0, sum(depth >= d for d in SIZE_DEPTHS) - 1)  # above depth 0.25, the first row
-    j = sum(gap >= g for g in SIZE_GAPS) - 1
-    return SIZE_TABLE[i][j] if j >= 0 else 0
+def table_size(depth: float, gap: float, depths=SIZE_DEPTHS, gaps=SIZE_GAPS, table=SIZE_TABLE) -> int:
+    i = max(0, sum(depth >= d for d in depths) - 1)  # above the first depth edge, the first row
+    j = sum(gap >= g for g in gaps) - 1
+    return table[i][j] if j >= 0 else 0
 
 
 ENSEMBLE = [(0.25, -0.071, 0.612, 0.590), (0.5, -0.087, 0.576, 0.750), (0.75, -0.063, 0.565, 0.700),
@@ -125,7 +125,8 @@ class LiveTrader:
                  early_frames=None, early_min=0.6, early_shrink=0.85, early_margin=0.03, early_max=10, gap_rule=None, ensemble=False, max_cost=1.0,
                  ens_gap=None, ens_size=2, ens_min_depth=0.25, ens_max_depth=0.75, ens_max_spend=2.0,
                  explore=False, explore_prob=0.3, explore_max=5, explore_min_gap=0.05, explore_min_depth=0.25,
-                 explore_spend=4.0, seed=None, size_table=False):
+                 explore_spend=4.0, seed=None, size_table=False, policy_file=None, explore_eps=0.0, explore_kmax=None,
+                 explore_wide=False):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -172,6 +173,16 @@ class LiveTrader:
         self.explore_min_gap, self.explore_min_depth, self.explore_spend = explore_min_gap, explore_min_depth, explore_spend
         self.rng = random.Random(seed)
         self.size_table = size_table  # explore mode with SIZE_TABLE instead of random sizes
+        # Learning mode: the table can come from a file (re-learned offline without code changes), and with
+        # probability explore_eps a decision takes a random 0..explore_kmax instead of the table's count. With
+        # explore_wide, that also happens outside the table's support (gap under explore_min_gap, quotes outside
+        # min/max cost, frames 0-6), so every limit keeps being re-tested. Each decision logs its probability.
+        self.ptable = (SIZE_DEPTHS, SIZE_GAPS, SIZE_TABLE)
+        if policy_file:
+            pf = json.loads(Path(policy_file).read_text())
+            self.ptable = (tuple(pf["depths"]), tuple(pf["gaps"]), tuple(tuple(r) for r in pf["table"]))
+        self.explore_eps, self.explore_wide = explore_eps, explore_wide
+        self.explore_kmax = explore_kmax if explore_kmax is not None else explore_max
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -386,16 +397,23 @@ class LiveTrader:
             return
         self.explore_next = frame + 6  # one decision per batch
         depth = y / self.tracker.engine.board.last_row_y
-        if depth < self.explore_min_depth or frame <= 6:  # frames 0-6: the opening crowd (the opening bet stopped paying)
-            return
         pb = ensemble_forecast(belief, p["left"], depth)
         gl, gr = pb - c["left"], 1 - pb - c["right"]
         side, gap = ("left", gl) if gl > gr else ("right", gr)
         cost = c[side]
-        if gap < self.explore_min_gap or not (self.agent.min_cost <= cost <= self.max_cost):
+        # frames 0-6: the opening crowd (the opening bet stopped paying)
+        support = (frame > 6 and depth >= self.explore_min_depth and gap >= self.explore_min_gap
+                   and self.agent.min_cost <= cost <= self.max_cost)
+        if not support and not (self.size_table and self.explore_wide and self.explore_eps > 0
+                                and gap >= 0 and 0.03 <= cost <= 0.97):
             return
+        k_pol = None
         if self.size_table:
-            k, prob = min(table_size(depth, gap), self.explore_max), 1.0
+            k_pol = min(table_size(depth, gap, *self.ptable), self.explore_max) if support else 0
+            k = k_pol
+            if self.explore_eps > 0 and self.rng.random() < self.explore_eps:
+                k = self.rng.randint(0, self.explore_kmax)
+            prob = (1 - self.explore_eps) * (k == k_pol) + self.explore_eps / (self.explore_kmax + 1)
         else:
             k = self.rng.randint(1, self.explore_max) if self.rng.random() < self.explore_prob else 0
             prob = self.explore_prob / self.explore_max if k else 1 - self.explore_prob
@@ -412,7 +430,7 @@ class LiveTrader:
                                          "x": round(x, 2), "y": round(y, 2), "depth": round(depth, 4),
                                          "belief": round(belief, 4), "forecast": round(pb, 4), "price_left": p["left"],
                                          "cost_left": c["left"], "cost_right": c["right"], "side": side,
-                                         "gap": round(gap, 4), "k": k, "prob": prob, "placed": n,
+                                         "gap": round(gap, 4), "k": k, "prob": prob, "placed": n, "policy_k": k_pol, "support": support,
                                          "held": dict(self.explore_held), "spent": round(self.explore_spent, 3)}) + "\n")
         self.explore_held[side] += n
 
@@ -525,7 +543,7 @@ class LiveTrader:
                    for _ in range(max(1, self.size, self.fade_size, self.big_size or 0, self.mid_size or 0,
                                        self.early_max if self.early_frames is not None else 0,
                                        self.ens_size if self.ens_gap is not None else 0,
-                                       self.explore_max if self.explore else 0))]
+                                       max(self.explore_max, self.explore_kmax) if self.explore else 0))]
         for sender in senders:
             sender.start()
         headers = {"User-Agent": USER_AGENT, "Accept": "text/event-stream"}
