@@ -36,7 +36,7 @@ def sh(*cmd):
 
 
 def rounds_and_points(t0):
-    out = sh("journalctl", "-u", UNIT, "--since", f"@{int(t0)}", "--no-pager", "-o", "cat").stdout
+    out = sh("journalctl", "-u", UNIT, "--since", f"@{int(t0)}", "--no-pager", "-o", "cat", "-g", "landed").stdout
     pts = re.findall(r"landed \w+: bought \d+ .*points ([\d.]+)", out)
     return len(pts), (float(pts[-1]) if pts else None)
 
@@ -77,7 +77,9 @@ def run(e):
             status = "removed from the queue"
             break
     reports = {}
-    for cmd in REPORTS:
+    # A run taken off the queue was superseded; its reports read the whole run's logs, which is too much
+    # memory for the 1 GB VM after a long (permanent) run.
+    for cmd in (REPORTS if status != "removed from the queue" else []):
         if (ROOT / cmd[0]).exists():
             r = sh(str(PY), *[c.format(t0=int(t0)) for c in cmd])
             reports[cmd[0]] = (r.stdout + r.stderr)[-3000:]
