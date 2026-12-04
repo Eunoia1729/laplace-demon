@@ -13,9 +13,9 @@ import numpy as np
 
 rows = []
 for line in open(sys.argv[1]):
-    m = re.search(r"round (\d+) landed \w+:.*points ([\d.]+); flow (\d) (\d+) ?([\d.]+|None)?", line)
+    m = re.search(r"round (\d+) landed \w+:.*points ([\d.]+); flow (\d) (\d+) ?([\d.]+|None)? ?(\d+|None)?", line)
     if m:
-        rows.append((int(m.group(1)), float(m.group(2)), int(m.group(3)), int(m.group(4)), m.group(5)))
+        rows.append((int(m.group(1)), float(m.group(2)), int(m.group(3)), int(m.group(4)), f"{m.group(5)} cap {m.group(6)}"))
 for shift, name in ((0, "same line"), (1, "next line")):
     d = {0: [], 1: []}
     for a, b in zip(rows, rows[1 + shift:]):
@@ -29,7 +29,7 @@ for shift, name in ((0, "same line"), (1, "next line")):
         se = np.hypot(on.std(ddof=1) / np.sqrt(len(on)), off.std(ddof=1) / np.sqrt(len(off)))
         print(f"{name}: flow rounds {on.mean():+.3f} (n={len(on)}), others {off.mean():+.3f} (n={len(off)}); "
               f"difference {diff:+.3f} +- {se:.3f} per round ({diff / se:+.1f} se)")
-for g in sorted({r[4] for r in rows if r[2] and r[4] not in (None, "None")}):
+for g in sorted({r[4] for r in rows if r[2] and "None" not in r[4]}):
     on = [rows[i + 1][1] - rows[i][1] for i in range(len(rows) - 1)
           if rows[i + 1][0] == rows[i][0] + 1 and rows[i + 1][2] and rows[i + 1][4] == g]
     sh = [r[3] for r in rows if r[2] and r[4] == g]
