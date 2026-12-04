@@ -28,6 +28,10 @@ import numpy as np
 DEPTHS = (0.25, 0.5, 0.75, 0.9)
 GAPS = (0.05, 0.1, 0.15, 0.2, 0.3)
 TABLE = ((0, 1, 1, 5, 5), (1, 1, 3, 5, 5), (1, 3, 3, 5, 5), (1, 3, 3, 5, 5))
+# Flow decisions (one per price event, --flow-gap) work at smaller gaps and cheaper quotes than the table: their
+# own gap columns, and quotes from 0.03 up.
+FLOW_GAPS = (0.02, 0.04, 0.06, 0.1, 0.15, 0.2, 0.3)
+FLOW_TABLE = [[1, 1, 1, 1, 2, 3, 4]] * 4
 DEFAULT_BUDGET = 10.0  # per-round explore spend of runs that predate the "budget" field
 
 
@@ -73,11 +77,11 @@ def load(decisions, buys, journal, since, budget=DEFAULT_BUDGET):
     lt = [x[0] for x in lands]
     fills = defaultdict(list)
     for line in lines_since(buys, since):
-        if b'"explore"' not in line:
+        if b'"explore"' not in line and b'"flow"' not in line:
             continue
         b = json.loads(line)
-        if b.get("kind") == "explore" and b.get("ok") and b["t"] >= since:
-            fills[(b["frame"], b["side"])].append(b)
+        if b.get("kind") in ("explore", "flow") and b.get("ok") and b["t"] >= since:
+            fills[(b["frame"], b["side"], b["kind"])].append(b)
     rows = []
     for line in lines_since(decisions, since):
         if b'"explore"' not in line:
@@ -88,7 +92,8 @@ def load(decisions, buys, journal, since, budget=DEFAULT_BUDGET):
         i = bisect.bisect_right(lt, d["t"])
         if i >= len(lands):
             continue
-        got = [b for b in fills.get((d["frame"], d["side"]), []) if 0 <= b["t"] - d["t"] < 3] if d["placed"] else []
+        kind = "flow" if d.get("src") == "flow" else "explore"
+        got = [b for b in fills.get((d["frame"], d["side"], kind), []) if 0 <= b["t"] - d["t"] < 3] if d["placed"] else []
         cost = d["cost_left"] if d["side"] == "left" else d["cost_right"]
         won = float(lands[i][1] == d["side"])
         room = d.get("budget", budget) - (d["spent"] - d["placed"] * cost)
@@ -96,7 +101,7 @@ def load(decisions, buys, journal, since, budget=DEFAULT_BUDGET):
                          paid=sum(b["price"] for b in got), pnl=len(got) * won - sum(b["price"] for b in got),
                          capn=int(max(0.0, room) // cost) if cost > 0 else 0,
                          depth=d["depth"], gap=d["gap"], cost=cost, frame=d["frame"], rnd=i, land_t=lands[i][0],
-                         support=d.get("support", True), src=d.get("src", "game"), tw=1.0))
+                         support=d.get("support", True), src=d.get("src", "game"), policy_k=d.get("policy_k"), tw=1.0))
     return rows
 
 
@@ -107,23 +112,27 @@ class Model:
         X, y, w, fr = [], [], [], []
         for r in rows:
             if r["got"]:
-                X.append([1, r["placed"] - 1, r["depth"], r["cost"], r["gap"]])
+                X.append(self.x(r, r["placed"]))
                 y.append(r["paid"] / r["got"] - r["cost"])
                 w.append(r["tw"])
             if r["placed"]:
                 fr.append(r["got"] / r["placed"])
         if len(X) < 20:
-            self.beta, self.fill = np.array([0.125, 0.015, 0.003, -0.177, 0.488]), 1.0  # E21 fit
+            self.beta, self.fill = np.array([0.125, 0.015, 0.003, -0.177, 0.488, 0.0]), 1.0  # E21 fit
         else:
             sw = np.sqrt(np.array(w))[:, None]
             self.beta = np.linalg.lstsq(np.array(X) * sw, np.array(y) * sw[:, 0], rcond=None)[0]
             self.fill = float(np.mean(fr)) if fr else 1.0
 
+    @staticmethod
+    def x(r, n):
+        return [1, n - 1, r["depth"], r["cost"], r["gap"], float(r.get("src") == "flow")]
+
     def value(self, r, k):
         n = r["placed"] if k == r["k"] else min(k, r["capn"])
         if n <= 0:
             return 0.0
-        prem = self.beta @ np.array([1, n - 1, r["depth"], r["cost"], r["gap"]])
+        prem = self.beta @ np.array(self.x(r, n))
         return self.fill * n * (r["won"] - r["cost"] - prem)
 
     def dr(self, r, k):
@@ -142,7 +151,13 @@ def for_src(tab, src):
 
 
 def table_k(r, tab, depths=DEPTHS, gaps=GAPS):
-    tab = for_src(tab, r.get("src", "game"))
+    src = r.get("src", "game")
+    if src == "flow":
+        if not isinstance(tab, dict) or "flow" not in tab:
+            return r["k"] if r.get("policy_k") is None else r["policy_k"]  # a policy without a flow table: the live rule
+        i, j = cell(r["depth"], r["gap"], depths, FLOW_GAPS)
+        return tab["flow"][i][j] if j >= 0 and r["frame"] > 6 else 0
+    tab = for_src(tab, src)
     i, j = cell(r["depth"], r["gap"], depths, gaps)
     return tab[i][j] if (j >= 0 and r["support"] and r["frame"] > 6 and r["cost"] >= 0.15) else 0
 
@@ -172,21 +187,21 @@ def diff(rows, model, tab_a, tab_b, depths=DEPTHS, gaps=GAPS):
             np.array([land[x] for x in keys]))
 
 
-def relearn(rows, model, table, depths=DEPTHS, gaps=GAPS, kmax=10, min_n=30, z=2.0, verbose=False):
+def relearn(rows, model, table, depths=DEPTHS, gaps=GAPS, kmax=10, min_n=30, z=2.0, verbose=False, flow=False):
     """Re-learn a table cell by cell; a {"game": ..., "price": ...} policy is re-learned per decision source."""
     if isinstance(table, dict):
         out = {}
         for src in table:
             if verbose:
                 print(f"-- decisions on {src} events")
-            out[src] = relearn([r for r in rows if r.get("src", "game") == src], model, table[src], depths, gaps,
-                               kmax, min_n, z, verbose)
+            out[src] = relearn([r for r in rows if r.get("src", "game") == src], model, table[src], depths,
+                               FLOW_GAPS if src == "flow" else gaps, kmax, min_n, z, verbose, flow=src == "flow")
         return out
     groups = defaultdict(list)
     for r in rows:
         if r["frame"] <= 6:
             key = ("opening",)
-        elif r["cost"] < 0.15:
+        elif r["cost"] < 0.15 and not flow:
             key = ("cheap", cell(r["depth"], r["gap"], depths, gaps)[0])
         else:
             key = cell(r["depth"], r["gap"], depths, gaps)

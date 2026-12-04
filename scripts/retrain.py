@@ -116,13 +116,16 @@ def strategy(unit_text):
     flags = [f"--forecast {fc.group(1) if fc else 'ensemble'}"]
     if "--react-price" in unit_text:
         flags.append("--react-price")
+    if "--flow-table" in unit_text:
+        flags.append("--flow-table")
     return " ".join(flags)
 
 
 def bot_view(table):
-    """What EunoiaBot gets: the per-source tables only if it also decides on price events (its trader then
-    runs code that reads them); otherwise just the game-event table."""
-    if isinstance(table, dict) and "--react-price" not in UNIT_FILE.read_text():
+    """What EunoiaBot gets: the per-source tables (game, price, flow) only if it decides on price events or sizes
+    flow by table (its trader then runs code that reads them); otherwise just the game-event table."""
+    unit = UNIT_FILE.read_text()
+    if isinstance(table, dict) and "--react-price" not in unit and "--flow-table" not in unit:
         return table["game"]
     return table
 
@@ -262,10 +265,10 @@ def main():
             PRE_FORECAST.write_text(old)
             ls = bot_rounds(since_fc)
             base = lp.wstat([x[1] for x in ls], np.ones(len(ls)))
-            new_unit = re.sub(r" --forecast \w+| --react-price", "", old)
+            new_unit = re.sub(r" --forecast \w+| --react-price| --flow-table", "", old)
             new_unit = re.sub(r"(ExecStart=.*)", lambda m: m.group(1) + " " + lab_fc, new_unit, count=1)
             write_table(BOTDATA / "policy.json", depths, gaps,
-                        champ if "--react-price" in lab_fc else lp.for_src(champ, "game"))
+                        champ if ("--react-price" in lab_fc or "--flow-table" in lab_fc) else lp.for_src(champ, "game"))
             set_unit(new_unit)
             state.update(fc_switched_at=now, fc_base=list(base))
             note(step="bot forecast switched", base_p10=base, **info)

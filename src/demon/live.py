@@ -43,6 +43,11 @@ def table_size(depth: float, gap: float, depths=SIZE_DEPTHS, gaps=SIZE_GAPS, tab
     return table[i][j] if j >= 0 else 0
 
 
+# Flow decisions' own gap columns (same as scripts/learn_policy.py FLOW_GAPS), and the starting flow table:
+# roughly the shrunk LMSR rule at a 0.5 quote.
+FLOW_GAPS = (0.02, 0.04, 0.06, 0.1, 0.15, 0.2, 0.3)
+FLOW_TABLE = ((1, 1, 1, 1, 2, 3, 4),) * 4
+
 ENSEMBLE = [(0.25, -0.071, 0.612, 0.590), (0.5, -0.087, 0.576, 0.750), (0.75, -0.063, 0.565, 0.700),
             (0.9, -0.038, 0.679, 0.591), (9.9, -0.079, 0.799, 0.532)]
 
@@ -147,7 +152,8 @@ class LiveTrader:
                  explore=False, explore_prob=0.3, explore_max=5, explore_min_gap=0.05, explore_min_depth=0.25,
                  explore_spend=4.0, seed=None, size_table=False, policy_file=None, explore_eps=0.0, explore_kmax=None,
                  explore_wide=False, forecast="ensemble", react_price=False, explore_boost_gap=None, explore_boost_kmin=5, explore_cheap_eps=None,
-                 flow_gap=None, flow_prob=1.0, flow_split=0.5, flow_spend_fraction=0.08, flow_max=(1,), flow_shrink=0.5):
+                 flow_gap=None, flow_prob=1.0, flow_split=0.5, flow_spend_fraction=0.08, flow_max=(1,), flow_shrink=0.5,
+                 flow_table=False, flow_eps=0.0, flow_kmax=10):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -201,6 +207,7 @@ class LiveTrader:
         self.ptable = (SIZE_DEPTHS, SIZE_GAPS, SIZE_TABLE)
         self.ptable_price = self.ptable  # used for decisions on price events (see --react-price)
         self.policy_file, self.policy_mtime = policy_file, None
+        self.pflow = FLOW_TABLE
         self._load_policy()
         self.explore_eps, self.explore_wide = explore_eps, explore_wide
         self.forecast_kind = forecast
@@ -230,6 +237,11 @@ class LiveTrader:
         # Replay, gap 0.04: cap 1 +0.43 a round, shrink 0.5 cap 5 +0.95, cap 10 +1.09.
         self.flow_max = list(flow_max) if isinstance(flow_max, (list, tuple)) else [flow_max]
         self.flow_shrink = flow_shrink
+        # Learning mode for flow (--flow-table): the share count comes from the policy file's "flow" table (gap
+        # columns FLOW_GAPS), and with probability flow_eps from uniform 0..flow_kmax. Every flow decision from
+        # the first gap column up is logged as an "explore" decision with src "flow" (k = 0 included), so the
+        # doubly robust loop re-learns the flow table like the others.
+        self.flow_table, self.flow_eps, self.flow_kmax = flow_table, flow_eps, flow_kmax
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -264,6 +276,8 @@ class LiveTrader:
             game, price = (tab["game"], tab.get("price", tab["game"])) if isinstance(tab, dict) else (tab, tab)
             self.ptable = (tuple(pf["depths"]), tuple(pf["gaps"]), tuple(tuple(r) for r in game))
             self.ptable_price = (tuple(pf["depths"]), tuple(pf["gaps"]), tuple(tuple(r) for r in price))
+            if isinstance(tab, dict) and "flow" in tab:
+                self.pflow = tuple(tuple(r) for r in tab["flow"])
             self.policy_mtime = mtime
             log.info("policy table loaded from %s: %s", self.policy_file, pf["table"])
         except (OSError, ValueError, KeyError) as e:
@@ -590,6 +604,8 @@ class LiveTrader:
         pb = stack_forecast(b, pl, depth, *self.mom) if depth < self.flow_split else b
         gl, gr = pb - cl, 1 - pb - cr
         side, gap, cost = ("left", gl, cl) if gl > gr else ("right", gr, cr)
+        if self.flow_table:
+            return self._flow_learn(b, pb, pl, cl, cr, side, gap, cost, depth, frame, t)
         if gap < self.flow_g or not 0.03 < cost < 0.97:
             return
         q = pb if side == "left" else 1 - pb
@@ -614,6 +630,33 @@ class LiveTrader:
         self.decisions.write(json.dumps({"t": t, "kind": "flow", "frame": frame, "depth": round(depth, 4),
                                          "belief": round(b, 4), "forecast": round(pb, 4), "price_left": pl,
                                          "cost_left": cl, "cost_right": cr, "side": side, "gap": round(gap, 4), "n": n}) + "\n")
+
+    def _flow_learn(self, b, pb, pl, cl, cr, side, gap, cost, depth, frame, t):
+        if gap < FLOW_GAPS[0] or not 0.03 < cost < 0.97:
+            return
+        k_pol = table_size(depth, gap, self.ptable[0], FLOW_GAPS, self.pflow)
+        k = k_pol
+        if self.flow_eps > 0 and self.rng.random() < self.flow_eps:
+            k = self.rng.randint(0, self.flow_kmax)
+        prob = (1 - self.flow_eps) * (k == k_pol) + self.flow_eps / (self.flow_kmax + 1)
+        points = self.me.get("points", 0.0)
+        start = self.round_start_points if self.round_start_points is not None else points
+        budget = self.flow_spend_fraction * start
+        n = 0
+        for _ in range(k):
+            if points - cost < self.min_points or self.flow_spent + cost > budget:
+                break
+            points -= cost
+            self.flow_spent += cost
+            n += 1
+            if not self.dry:
+                self.orders.put((side, frame, cost, "flow"))
+        self.flow_n += n
+        self.decisions.write(json.dumps({"t": t, "kind": "explore", "src": "flow", "frame": frame, "depth": round(depth, 4),
+                                         "belief": round(b, 4), "forecast": round(pb, 4), "price_left": pl,
+                                         "cost_left": cl, "cost_right": cr, "side": side, "gap": round(gap, 4),
+                                         "k": k, "prob": prob, "placed": n, "policy_k": k_pol, "support": True,
+                                         "spent": round(self.flow_spent, 3), "budget": round(budget, 2)}) + "\n")
 
     def on_price(self, data: list, t: float):
         """A batch just cleared: [frame, price_left, cost_left, cost_right]. Fade it if the crowd overshot."""
