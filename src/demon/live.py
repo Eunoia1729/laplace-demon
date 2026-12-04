@@ -178,9 +178,8 @@ class LiveTrader:
         # explore_wide, that also happens outside the table's support (gap under explore_min_gap, quotes outside
         # min/max cost, frames 0-6), so every limit keeps being re-tested. Each decision logs its probability.
         self.ptable = (SIZE_DEPTHS, SIZE_GAPS, SIZE_TABLE)
-        if policy_file:
-            pf = json.loads(Path(policy_file).read_text())
-            self.ptable = (tuple(pf["depths"]), tuple(pf["gaps"]), tuple(tuple(r) for r in pf["table"]))
+        self.policy_file, self.policy_mtime = policy_file, None
+        self._load_policy()
         self.explore_eps, self.explore_wide = explore_eps, explore_wide
         self.explore_kmax = explore_kmax if explore_kmax is not None else explore_max
         self.pid = trader_id(self.data)
@@ -204,7 +203,25 @@ class LiveTrader:
         self.tracker = Tracker()
         self._reset_round()
 
+    def _load_policy(self):
+        """(Re)load the size table when its file changed, so a retrain takes effect at the next round."""
+        if not self.policy_file:
+            return
+        try:
+            mtime = Path(self.policy_file).stat().st_mtime
+            if mtime == self.policy_mtime:
+                return
+            pf = json.loads(Path(self.policy_file).read_text())
+            self.ptable = (tuple(pf["depths"]), tuple(pf["gaps"]), tuple(tuple(r) for r in pf["table"]))
+            self.policy_mtime = mtime
+            log.info("policy table loaded from %s: %s", self.policy_file, pf["table"])
+        except (OSError, ValueError, KeyError) as e:
+            if self.policy_mtime is None and not hasattr(self, "me"):
+                raise
+            log.warning("policy table not reloaded: %s", e)
+
     def _reset_round(self):
+        self._load_policy()
         self.began = None
         self.positions: dict[int, tuple] = {}
         self.tracked_to = -1

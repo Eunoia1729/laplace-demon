@@ -9,8 +9,10 @@ of any share count in any cell can be estimated without a fill model, by inverse
 (self-normalised). The new table takes, cell by cell, the share count with the best estimate, but only
 moves away from the current count when the gain is at least `--z` standard errors and both counts have
 `--min-n` samples. Cells outside the current support (gap below the first column, cheap quotes, the
-opening frames) are reported as candidates for widening. Finally the new and current tables are compared
-on all logged decisions.
+opening frames) are reported as candidates for widening. Finally the new table and any challengers are
+compared with the current one on the same logged rounds (paired, so the difference has a small s.e.).
+With --half-life older decisions count less; with --promote the output is written only on a clear win,
+which is what the 6-hourly retrain job (scripts/retrain.sh) relies on.
 """
 import argparse
 import bisect
@@ -55,10 +57,10 @@ def load(a):
         won = float(lands[i][1] == d["side"])
         got = [b for b in fills.get((d["frame"], d["side"]), []) if 0 <= b["t"] - d["t"] < 3] if d["placed"] else []
         cost = d["cost_left"] if d["side"] == "left" else d["cost_right"]
-        rows.append(dict(k=d["k"], prob=d["prob"], pnl=len(got) * won - sum(b["price"] for b in got),
+        rows.append(dict(t=d["t"], k=d["k"], prob=d["prob"], pnl=len(got) * won - sum(b["price"] for b in got),
                          depth=d["depth"], gap=d["gap"], cost=cost, frame=d["frame"], rnd=i,
                          support=d.get("support", True)))
-    return rows
+    return rows, lands
 
 
 def main():
@@ -69,7 +71,14 @@ def main():
     ap.add_argument("--since", type=float, default=0)
     ap.add_argument("--current", help="current policy JSON (default: the built-in table)")
     ap.add_argument("--out")
-    ap.add_argument("--candidate", help="score this policy JSON against the current one instead of the re-learned table")
+    ap.add_argument("--candidate", action="append", default=[],
+                    help="also score this policy JSON (a challenger) against the current one; repeatable")
+    ap.add_argument("--half-life", type=float, default=0,
+                    help="hours; weight each decision by 0.5 ** (age / half-life), so the table tracks a drifting market (0 = equal weights)")
+    ap.add_argument("--promote", action="store_true",
+                    help="write --out only if the best of the re-learned table and the challengers beats the current one by --z s.e.")
+    ap.add_argument("--history", help="append a one-line JSON summary of this run here")
+    ap.add_argument("--export-rounds", help="write per-round IPS values (current, re-learned, challengers) with landing times, as JSON")
     ap.add_argument("--kmax", type=int, default=8)
     ap.add_argument("--min-n", type=int, default=30)
     ap.add_argument("--z", type=float, default=2.0)
@@ -78,13 +87,19 @@ def main():
     if a.current:
         pf = json.loads(Path(a.current).read_text())
         depths, gaps, table = tuple(pf["depths"]), tuple(pf["gaps"]), [list(r) for r in pf["table"]]
-    rows = load(a)
+    rows, lands = load(a)
+    if not rows:
+        print("no logged exploration decisions")
+        return
+    tmax = max(r["t"] for r in rows)
+    for r in rows:
+        r["tw"] = 0.5 ** ((tmax - r["t"]) / 3600 / a.half_life) if a.half_life > 0 else 1.0
     print(f"decisions {len(rows)}, rounds {len({r['rnd'] for r in rows})}, "
           f"with k>0 {sum(r['k'] > 0 for r in rows)}, pnl {sum(r['pnl'] for r in rows):+.1f}")
 
     def est(rs, k):
         """Self-normalised IPS estimate of the value per decision of always taking k, with its s.e."""
-        w = np.array([(r["k"] == k) / r["prob"] for r in rs])
+        w = np.array([r["tw"] * (r["k"] == k) / r["prob"] for r in rs])
         if w.sum() == 0:
             return np.nan, np.nan, 0
         v = np.array([r["pnl"] for r in rs])
@@ -124,25 +139,48 @@ def main():
 
     def policy_value(tab):
         """IPS value (per round) of following `tab` in support and 0 outside, over all logged decisions."""
-        per = defaultdict(float)
+        per, rw = defaultdict(float), {}
         for r in rows:
             i, j = cell(r["depth"], r["gap"], depths, gaps)
             k = tab[i][j] if (j >= 0 and r["support"] and r["frame"] > 6 and r["cost"] >= 0.15) else 0
             per[r["rnd"]] += (r["k"] == k) * r["pnl"] / r["prob"]
-        v = np.array(list(per.values()))
-        return 10 * v.mean(), 10 * v.std() / np.sqrt(len(v)), v
+            rw[r["rnd"]] = r["tw"]
+        keys = sorted(per)
+        return np.array([per[x] for x in keys]), np.array([rw[x] for x in keys])
 
-    if a.candidate:
-        new = json.loads(Path(a.candidate).read_text())["table"]
-        print("\nscoring candidate", a.candidate)
-    vc, sc, xc = policy_value(table)
-    vn, sn, xn = policy_value(new)
-    d = xn - xc
-    print(f"\nIPS P10: current {vc:+.2f} ± {sc:.2f}   new {vn:+.2f} ± {sn:.2f}   "
-          f"new - current {10 * d.mean():+.2f} ± {10 * d.std() / np.sqrt(len(d)):.2f}")
-    if a.out:
-        Path(a.out).write_text(json.dumps({"depths": depths, "gaps": gaps, "table": new}) + "\n")
-        print("wrote", a.out)
+    def wstat(v, w):
+        """Weighted mean per round and its s.e., in P10 units."""
+        m = (w * v).sum() / w.sum()
+        return 10 * m, 10 * np.sqrt((w ** 2 * (v - m) ** 2).sum()) / w.sum()
+
+    xc, w = policy_value(table)
+    vc, sc = wstat(xc, w)
+    print(f"\nIPS P10 (weighted, half-life {a.half_life or 'inf'} h): current {vc:+.2f} ± {sc:.2f}")
+    entries = [("relearned", new)] + [(c, json.loads(Path(c).read_text())["table"]) for c in a.candidate]
+    per_round = {"t": [lands[x][0] for x in sorted({r["rnd"] for r in rows})], "w": w.tolist(), "current": xc.tolist()}
+    best, summary = None, {"t": tmax, "decisions": len(rows), "current": [round(vc, 3), round(sc, 3)]}
+    for name, tab in entries:
+        xn, _ = policy_value(tab)
+        vn, sn = wstat(xn, w)
+        dm, ds = wstat(xn - xc, w)
+        win = tab != table and dm >= a.z * ds
+        print(f"  {name:20s} {vn:+.2f} ± {sn:.2f}   minus current {dm:+.2f} ± {ds:.2f}{'  WINS' if win else ''}")
+        summary[name] = [round(vn, 3), round(dm, 3), round(ds, 3)]
+        per_round[name] = xn.tolist()
+        if win and (best is None or dm > best[1]):
+            best = (name, dm, tab)
+    summary["promoted"] = best[0] if best else None
+    out_tab = best[2] if best else (None if a.promote else new)
+    if a.out and out_tab is not None:
+        Path(a.out).write_text(json.dumps({"depths": depths, "gaps": gaps, "table": out_tab}) + "\n")
+        print("wrote", a.out, f"({best[0]})" if best else "")
+    elif a.promote:
+        print("no promotion: nothing beats the current table by", a.z, "s.e.")
+    if a.export_rounds:
+        Path(a.export_rounds).write_text(json.dumps(per_round))
+    if a.history:
+        with open(a.history, "a") as f:
+            f.write(json.dumps(summary) + "\n")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,8 @@
+# Install: sed "s|%h|$HOME|g" into /etc/systemd/system/ (it runs as root, which needs the repo path spelled out).
+[Unit]
+Description=Re-learn the size table and promote winners (scripts/retrain.py)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/laplace-demon
+ExecStart=%h/laplace-demon/.venv/bin/python scripts/retrain.py
