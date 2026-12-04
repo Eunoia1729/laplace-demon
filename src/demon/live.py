@@ -126,7 +126,7 @@ class LiveTrader:
                  ens_gap=None, ens_size=2, ens_min_depth=0.25, ens_max_depth=0.75, ens_max_spend=2.0,
                  explore=False, explore_prob=0.3, explore_max=5, explore_min_gap=0.05, explore_min_depth=0.25,
                  explore_spend=4.0, seed=None, size_table=False, policy_file=None, explore_eps=0.0, explore_kmax=None,
-                 explore_wide=False):
+                 explore_wide=False, explore_boost_gap=None, explore_boost_kmin=5, explore_cheap_eps=None):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -181,6 +181,11 @@ class LiveTrader:
         self.policy_file, self.policy_mtime = policy_file, None
         self._load_policy()
         self.explore_eps, self.explore_wide = explore_eps, explore_wide
+        # Targeted exploration: at gaps of explore_boost_gap or more every decision takes a random count in
+        # explore_boost_kmin..explore_kmax (the counts above the table's cap are where the value still rose),
+        # and quotes under min_cost are explored with probability explore_cheap_eps instead of explore_eps.
+        self.explore_boost_gap, self.explore_boost_kmin, self.explore_cheap_eps = (
+            explore_boost_gap, explore_boost_kmin, explore_cheap_eps)
         self.explore_kmax = explore_kmax if explore_kmax is not None else explore_max
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
@@ -428,9 +433,17 @@ class LiveTrader:
         if self.size_table:
             k_pol = min(table_size(depth, gap, *self.ptable), self.explore_max) if support else 0
             k = k_pol
-            if self.explore_eps > 0 and self.rng.random() < self.explore_eps:
-                k = self.rng.randint(0, self.explore_kmax)
-            prob = (1 - self.explore_eps) * (k == k_pol) + self.explore_eps / (self.explore_kmax + 1)
+            if support and self.explore_boost_gap is not None and gap >= self.explore_boost_gap:
+                lo = min(self.explore_boost_kmin, self.explore_kmax)
+                k = self.rng.randint(lo, self.explore_kmax)
+                prob = 1 / (self.explore_kmax - lo + 1)
+            else:
+                eps = self.explore_eps
+                if not support and self.explore_cheap_eps is not None and cost < self.agent.min_cost:
+                    eps = self.explore_cheap_eps
+                if eps > 0 and self.rng.random() < eps:
+                    k = self.rng.randint(0, self.explore_kmax)
+                prob = (1 - eps) * (k == k_pol) + eps / (self.explore_kmax + 1)
         else:
             k = self.rng.randint(1, self.explore_max) if self.rng.random() < self.explore_prob else 0
             prob = self.explore_prob / self.explore_max if k else 1 - self.explore_prob

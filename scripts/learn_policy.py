@@ -164,7 +164,7 @@ def diff(rows, model, tab_a, tab_b, depths=DEPTHS, gaps=GAPS):
             np.array([land[x] for x in keys]))
 
 
-def relearn(rows, model, table, depths=DEPTHS, gaps=GAPS, kmax=8, min_n=30, z=2.0, verbose=False):
+def relearn(rows, model, table, depths=DEPTHS, gaps=GAPS, kmax=10, min_n=30, z=2.0, verbose=False):
     groups = defaultdict(list)
     for r in rows:
         if r["frame"] <= 6:
@@ -214,7 +214,7 @@ def main():
     ap.add_argument("--half-life", type=float, default=0, help="hours; weight decisions by 0.5 ** (age / half-life)")
     ap.add_argument("--out", help="write the re-learned table here")
     ap.add_argument("--budget", type=float, default=DEFAULT_BUDGET, help="explore spend per round, for logs without it")
-    ap.add_argument("--kmax", type=int, default=8)
+    ap.add_argument("--kmax", type=int, default=10)
     ap.add_argument("--min-n", type=int, default=30)
     ap.add_argument("--z", type=float, default=2.0)
     a = ap.parse_args()

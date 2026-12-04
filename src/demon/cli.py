@@ -191,7 +191,7 @@ def cmd_trade(a):
                         fade_only=a.fade_only, fade_min_price=a.fade_min_price,
                         fade_spend_fraction=a.fade_spend_fraction, auto_reset=a.auto_reset,
                         big_gap=a.big_gap, big_size=a.big_size, mid_gap=a.mid_gap, mid_size=a.mid_size, big_override=a.big_override, big_min_depth=a.big_min_depth, big_max_depth=a.big_max_depth, early_frames=a.early_frames, early_min=a.early_min,
-                        early_shrink=a.early_shrink, early_margin=a.early_margin, early_max=a.early_max, gap_rule=a.gap_rule, ensemble=a.ensemble, max_cost=a.max_cost, ens_gap=a.ens_gap, ens_size=a.ens_size, ens_min_depth=a.ens_min_depth, ens_max_depth=a.ens_max_depth, ens_max_spend=a.ens_max_spend, explore=a.explore, explore_prob=a.explore_prob, explore_max=a.explore_max, explore_min_gap=a.explore_min_gap, explore_min_depth=a.explore_min_depth, explore_spend=a.explore_spend, size_table=a.size_table, policy_file=a.policy_table, explore_eps=a.explore_eps, explore_kmax=a.explore_kmax, explore_wide=a.explore_wide, max_buys_per_second=a.max_rate)
+                        early_shrink=a.early_shrink, early_margin=a.early_margin, early_max=a.early_max, gap_rule=a.gap_rule, ensemble=a.ensemble, max_cost=a.max_cost, ens_gap=a.ens_gap, ens_size=a.ens_size, ens_min_depth=a.ens_min_depth, ens_max_depth=a.ens_max_depth, ens_max_spend=a.ens_max_spend, explore=a.explore, explore_prob=a.explore_prob, explore_max=a.explore_max, explore_min_gap=a.explore_min_gap, explore_min_depth=a.explore_min_depth, explore_spend=a.explore_spend, size_table=a.size_table, policy_file=a.policy_table, explore_eps=a.explore_eps, explore_kmax=a.explore_kmax, explore_wide=a.explore_wide, explore_boost_gap=a.explore_boost_gap, explore_boost_kmin=a.explore_boost_kmin, explore_cheap_eps=a.explore_cheap_eps, max_buys_per_second=a.max_rate)
     try:
         trader.run()
     except KeyboardInterrupt:
@@ -327,6 +327,11 @@ def main(argv=None):
     p.add_argument("--explore-eps", type=float, default=0.0, help="with --size-table: chance of a random share count instead")
     p.add_argument("--explore-kmax", type=int, help="largest random share count for --explore-eps (default --explore-max)")
     p.add_argument("--explore-wide", action="store_true", help="--explore-eps also outside the table's limits")
+    p.add_argument("--explore-boost-gap", type=float, default=None,
+                   help="at this gap or more, every decision takes a random count in --explore-boost-kmin..--explore-kmax")
+    p.add_argument("--explore-boost-kmin", type=int, default=5)
+    p.add_argument("--explore-cheap-eps", type=float, default=None,
+                   help="exploration probability for quotes under --min-cost (with --explore-wide)")
     p.add_argument("--mid-gap", type=float, help="forecast minus quote at which to buy --mid-size shares (below --big-gap)")
     p.add_argument("--mid-size", type=int, help="shares to buy on a middling mispricing")
     p.add_argument("--max-rate", type=int, default=8, help="buys per second, at most (the server allows 10)")

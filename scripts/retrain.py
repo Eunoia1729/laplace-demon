@@ -41,7 +41,7 @@ UNIT_FILE = Path("/etc/systemd/system/eunoiabot.service")
 LEGACY = ROOT.parent / "eunoiabot.service.legacy"
 WINDOW, HALF_LIFE, ALPHA, MAX_TEST_HOURS = 72, 24, 0.05, 48
 ROLLBACK_ROUNDS, BAR_HOURS = 1000, 48
-TABLE_ARGS = ("--min-cost 0.15 --size 0 --explore --size-table --policy-table data/policy.json --explore-max 8 "
+TABLE_ARGS = ("--min-cost 0.15 --size 0 --explore --size-table --policy-table data/policy.json --explore-max 10 "
               "--explore-eps 0 --explore-min-gap 0.05 --explore-min-depth 0 --explore-spend 15 "
               "--spend-fraction 0.08 --min-points 30 --max-rate 10")
 
@@ -154,6 +154,10 @@ def main():
                 shutil.copy(BOTDATA / "policy.json", OUT / f"bot_policy_{int(now)}.json")
                 write_table(BOTDATA / "policy.json", depths, gaps, champ)
                 note(step="bot table updated", table=champ)
+                cap = re.search(r"--explore-max (\d+)", UNIT_FILE.read_text())
+                if cap and max(map(max, champ)) > int(cap.group(1)):
+                    set_unit(UNIT_FILE.read_text().replace(cap.group(0), "--explore-max 10"))
+                    note(step="bot share cap raised to 10")
             ch = None
         elif verdict < 0 or now - ch["since"] > MAX_TEST_HOURS * 3600:
             note(step="challenger rejected" if verdict < 0 else "challenger expired", **info)
