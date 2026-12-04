@@ -108,6 +108,15 @@ def write_table(path, depths, gaps, table):
     Path(path).write_text(json.dumps({"depths": list(depths), "gaps": list(gaps), "table": table}) + "\n")
 
 
+def strategy(unit_text):
+    """The strategy flags that the lab may carry over to EunoiaBot, as a canonical string."""
+    fc = re.search(r"--forecast (\w+)", unit_text)
+    flags = [f"--forecast {fc.group(1) if fc else 'ensemble'}"]
+    if "--react-price" in unit_text:
+        flags.append("--react-price")
+    return " ".join(flags)
+
+
 def bot_is_table():
     return "--size-table" in UNIT_FILE.read_text()
 
@@ -220,11 +229,11 @@ def main():
                 state["legacy_p10"] = None
                 note(step="bot table confirmed", table_p10=[p10, se], legacy_p10=[lp10, lse])
 
-    # 4. Forecast: when the lab runs a forecast EunoiaBot doesn't (both on the table), pair the lab table's
-    # per-round value with EunoiaBot's actual change, and move EunoiaBot over once the lab is clearly ahead.
-    lab_fc = re.search(r"--forecast (\w+)", LAB_DROPIN.read_text() if LAB_DROPIN.exists() else "")
-    bot_fc = re.search(r"--forecast (\w+)", UNIT_FILE.read_text())
-    lab_fc, bot_fc = lab_fc.group(1) if lab_fc else "ensemble", bot_fc.group(1) if bot_fc else "ensemble"
+    # 4. Strategy flags (forecast, reacting to price events): when the lab runs flags EunoiaBot doesn't (both
+    # on the table), pair the lab table's per-round value with EunoiaBot's actual change, and move EunoiaBot
+    # over to the lab's flags once the lab is clearly ahead.
+    lab_fc = strategy(LAB_DROPIN.read_text() if LAB_DROPIN.exists() else "")
+    bot_fc = strategy(UNIT_FILE.read_text())
     if bot_is_table() and lab_fc != bot_fc and now >= state.get("fc_barred_until", 0):
         if state.get("fc_test", {}).get("kind") != lab_fc:
             state["fc_test"] = {"kind": lab_fc, "since": now}
@@ -243,8 +252,8 @@ def main():
             PRE_FORECAST.write_text(old)
             ls = bot_rounds(since_fc)
             base = lp.wstat([x[1] for x in ls], np.ones(len(ls)))
-            new_unit = re.sub(r" --forecast \w+", "", old)
-            new_unit = re.sub(r"(ExecStart=.*)", lambda m: m.group(1) + f" --forecast {lab_fc}", new_unit, count=1)
+            new_unit = re.sub(r" --forecast \w+| --react-price", "", old)
+            new_unit = re.sub(r"(ExecStart=.*)", lambda m: m.group(1) + " " + lab_fc, new_unit, count=1)
             set_unit(new_unit)
             state.update(fc_switched_at=now, fc_base=list(base))
             note(step="bot forecast switched", base_p10=base, **info)

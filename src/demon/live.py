@@ -146,7 +146,7 @@ class LiveTrader:
                  ens_gap=None, ens_size=2, ens_min_depth=0.25, ens_max_depth=0.75, ens_max_spend=2.0,
                  explore=False, explore_prob=0.3, explore_max=5, explore_min_gap=0.05, explore_min_depth=0.25,
                  explore_spend=4.0, seed=None, size_table=False, policy_file=None, explore_eps=0.0, explore_kmax=None,
-                 explore_wide=False, forecast="ensemble", explore_boost_gap=None, explore_boost_kmin=5, explore_cheap_eps=None):
+                 explore_wide=False, forecast="ensemble", react_price=False, explore_boost_gap=None, explore_boost_kmin=5, explore_cheap_eps=None):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -202,6 +202,9 @@ class LiveTrader:
         self._load_policy()
         self.explore_eps, self.explore_wide = explore_eps, explore_wide
         self.forecast_kind = forecast
+        # React to every batch's price, not just to new ball positions: positions arrive only every 0.6 s
+        # early in the drop, while the crowd swings the price batch to batch in between.
+        self.react_price, self.last_state, self._src = react_price, None, "game"
         self.prev_belief = self.prev_price = None
         self.mom = (None, None)
         # Targeted exploration: at gaps of explore_boost_gap or more every decision takes a random count in
@@ -250,6 +253,7 @@ class LiveTrader:
 
     def _reset_round(self):
         self._load_policy()
+        self.last_state = None
         self.prev_belief = self.prev_price = None
         self.mom = (None, None)
         self.began = None
@@ -382,6 +386,7 @@ class LiveTrader:
             self._early_bet(belief, p, c, g["frame"], t)
         sides = self.agent.act(view)
         if self.explore:
+            self.last_state = (belief, x, y, f)
             self._explore(belief, p, c, x, y, f, g["frame"], t)
             sides = []
         if self.gap_rule is not None:
@@ -503,7 +508,7 @@ class LiveTrader:
                                          "cost_left": c["left"], "cost_right": c["right"], "side": side,
                                          "gap": round(gap, 4), "k": k, "prob": prob, "placed": n, "policy_k": k_pol, "support": support,
                                          "held": dict(self.explore_held), "spent": round(self.explore_spent, 3),
-                                         "budget": round(budget, 2)}) + "\n")
+                                         "budget": round(budget, 2), "src": self._src}) + "\n")
         self.explore_held[side] += n
 
     def _ens_buy(self, belief, p, c, depth, frame, points, t):
@@ -555,6 +560,13 @@ class LiveTrader:
     def on_price(self, data: list, t: float):
         """A batch just cleared: [frame, price_left, cost_left, cost_right]. Fade it if the crowd overshot."""
         frame, pl, cl, cr = data
+        if self.react_price and self.explore and self.betting_open and self.last_state is not None:
+            b, x, y, f = self.last_state
+            self._src = "price"
+            try:
+                self._explore(b, {"left": pl, "right": round(1 - pl, 4)}, {"left": cl, "right": cr}, x, y, f, frame, t)
+            finally:
+                self._src = "game"
         prev = self.last_batch
         net = mk.infer_net(pl, cl, cr, previous=prev[1] if prev else None)
         self.last_batch = (frame, net) if net is not None else None
