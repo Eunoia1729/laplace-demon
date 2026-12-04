@@ -76,4 +76,5 @@ Experiments now run from a queue: `scripts/lab_runner.py` (systemd unit `eunoial
 - **Kelly-shaped size.** Kelly stakes in proportion to edge over odds, (p − q)/(1 − q). Size n = clamp(k × gap / (1 − quote), 1, 10) instead of two tiers. Two tiers already capture most of this; try it if E9 and E10 hold.
 - **Winner's curse in the batch.** Our fill is set by how many others pile into the same batch. If the crowd's size could be predicted from the quote's distance from 0.5 or from the last batches, we could size down when a big pile-up is likely. Needs a crowd model from price events first.
 - Rejected offline: buying in the batch after the crowd (its cost never falls back below our fill, 2026-12-01 research log).
-| L1 | permanent learning loop: lab/policy.json (retrained every 6 h) + 10% random 0–8 shares everywhere | running after E23 | replaces E24/E25 |
+| E23 | full table, no share cap (5 at gap ≥ 0.2) | P10 +5.77 ± 0.60, 1,005 rounds | beats E22 (+4.05) |
+| L1 | permanent learning loop: lab/policy.json (doubly robust, sequential tests every 30 min) + 10% random 0–8 shares | running | EunoiaBot moved to the table 02:57 UTC Dec 4 |

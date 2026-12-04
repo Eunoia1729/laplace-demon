@@ -256,3 +256,12 @@ Ten hours of data can't separate tables about 1 P10 apart, but data keeps piling
 - **Later updates and rollback.** Once on the table, EunoiaBot picks up lab tables that beat its own table 3 times running. If, after 1,000 rounds, it does worse than its old rules by 2 s.e., it rolls back and the switch is barred for 48 h.
 
 First run: the table holds (no cell clears 2 s.e.). Lab table minus EunoiaBot is +1.07 ± 0.64 P10 over 4,533 matched rounds. E24 and E25 were dropped; L1, the permanent loop with 10% exploration over 0–8 shares, follows E23.
+
+## 2026-12-04: what the top bots do; learning loop v2; EunoiaBot on the table
+
+- **The gap.** foob and codergautam2 gain about +3.5 points per round each, trading in 98% of rounds and up in 81–84% of them. EunoiaBot gains +0.37 per round. Between them the top two take more than the market maker's whole payout (b ln 2 ≈ 4.85 per round). By the time betting closes, the market is at about 0.99/0.01. Late in the drop our forecast beats the market (log-loss 0.38 vs 0.49 at depth 0.9–1.0), but we buy about 8 shares per round. The likely gap is late-drop volume.
+- **Doubly robust estimator.** Whether the chosen side won is known for every decision, so every share count can be scored at every logged decision. A small price-premium model, plus an IPS correction for its bias, makes table comparisons on E21 about 3× tighter than plain IPS (± 0.28 vs ± 0.95 P10). This only works if the counterfactual share count is cut to what the round's spend budget allowed: a third of E21's decisions hit the cap.
+- **Sequential promotion.** A challenger table is frozen and judged only on later rounds, with a normal-mixture confidence sequence (α = 0.05) checked every 30 minutes. It is promoted or dropped as soon as the evidence is decisive.
+- **E23.** The full table without the 4-share cap: P10 +5.77 ± 0.60 over 1,005 rounds (E22 with the cap: +4.05 ± 0.65).
+- **EunoiaBot switched (02:57 UTC).** The first v2 run paired the lab table's value with EunoiaBot's actual points over about 4,600 rounds: table ahead by +1.87 P10, confidence-sequence lower bound +0.09. EunoiaBot was switched to the table automatically (old unit in eunoiabot.service.legacy; rollback armed against its legacy P10 of 3.13 ± 0.15).
+- **Incident.** An ad-hoc analysis loaded the full logs on the 1 GB VM. It froze the VM and stopped both bots from 02:21 to 02:56 UTC, until a reset. Analyses now run on copies; the retrain job bisects the logs and reads only the window.
