@@ -39,6 +39,8 @@ ROOT = Path(__file__).resolve().parent.parent
 LAB, BOTDATA, OUT = ROOT / "lab", ROOT / "data", ROOT / "lab" / "retrain"
 UNIT_FILE = Path("/etc/systemd/system/eunoiabot.service")
 LEGACY = ROOT.parent / "eunoiabot.service.legacy"
+PRE_FORECAST = ROOT.parent / "eunoiabot.service.preforecast"
+LAB_DROPIN = Path("/etc/systemd/system/eunoialab.service.d/experiment.conf")
 WINDOW, HALF_LIFE, ALPHA, MAX_TEST_HOURS = 72, 24, 0.05, 48
 ROLLBACK_ROUNDS, BAR_HOURS = 1000, 48
 TABLE_ARGS = ("--min-cost 0.15 --size 0 --explore --size-table --policy-table data/policy.json --explore-max 10 "
@@ -217,6 +219,53 @@ def main():
             elif len(ls) >= 3 * ROLLBACK_ROUNDS:
                 state["legacy_p10"] = None
                 note(step="bot table confirmed", table_p10=[p10, se], legacy_p10=[lp10, lse])
+
+    # 4. Forecast: when the lab runs a forecast EunoiaBot doesn't (both on the table), pair the lab table's
+    # per-round value with EunoiaBot's actual change, and move EunoiaBot over once the lab is clearly ahead.
+    lab_fc = re.search(r"--forecast (\w+)", LAB_DROPIN.read_text() if LAB_DROPIN.exists() else "")
+    bot_fc = re.search(r"--forecast (\w+)", UNIT_FILE.read_text())
+    lab_fc, bot_fc = lab_fc.group(1) if lab_fc else "ensemble", bot_fc.group(1) if bot_fc else "ensemble"
+    if bot_is_table() and lab_fc != bot_fc and now >= state.get("fc_barred_until", 0):
+        if state.get("fc_test", {}).get("kind") != lab_fc:
+            state["fc_test"] = {"kind": lab_fc, "since": now}
+        since_fc = state["fc_test"]["since"]
+        test = [dict(r, tw=1.0) for r in rows if r["t"] >= since_fc]
+        per = lp.per_round(test, model, champ, depths, gaps)
+        land = {r["rnd"]: r["land_t"] for r in test}
+        keys = sorted(per)
+        blocks = paired_blocks(np.array([land[k] for k in keys]), np.array([per[k][0] for k in keys]),
+                               bot_rounds(since_fc))
+        verdict, lo, hi = sequential(blocks)
+        info = dict(forecast=lab_fc, blocks=len(blocks), lo_p10=round(10 * lo, 3), hi_p10=round(10 * hi, 3),
+                    mean_p10=round(10 * blocks.mean(), 3) if len(blocks) else None)
+        if verdict > 0:
+            old = UNIT_FILE.read_text()
+            PRE_FORECAST.write_text(old)
+            ls = bot_rounds(since_fc)
+            base = lp.wstat([x[1] for x in ls], np.ones(len(ls)))
+            new_unit = re.sub(r" --forecast \w+", "", old)
+            new_unit = re.sub(r"(ExecStart=.*)", lambda m: m.group(1) + f" --forecast {lab_fc}", new_unit, count=1)
+            set_unit(new_unit)
+            state.update(fc_switched_at=now, fc_base=list(base))
+            note(step="bot forecast switched", base_p10=base, **info)
+        elif verdict < 0:
+            state["fc_test"] = {"kind": lab_fc, "since": now}
+            note(step="forecast test: lab clearly behind; restarted", **info)
+        else:
+            note(step="forecast test", **info)
+    elif state.get("fc_base") and state.get("fc_switched_at"):
+        ls = bot_rounds(state["fc_switched_at"])
+        if len(ls) >= ROLLBACK_ROUNDS:
+            p10, se = lp.wstat([x[1] for x in ls], np.ones(len(ls)))
+            bp, bse = state["fc_base"]
+            if p10 < bp - 2 * np.hypot(se, bse):
+                set_unit(PRE_FORECAST.read_text())
+                state.update(fc_barred_until=now + BAR_HOURS * 3600, fc_base=None)
+                note(step="bot forecast rolled back", p10=[p10, se], base_p10=[bp, bse])
+            elif len(ls) >= 3 * ROLLBACK_ROUNDS:
+                state["fc_base"] = None
+                note(step="bot forecast confirmed", p10=[p10, se], base_p10=[bp, bse])
+    note(step="run done", decisions=len(rows), champion=champ, challenger=bool(state.get("challenger")))
     state_f.write_text(json.dumps(state))
 
 

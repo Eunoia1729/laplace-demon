@@ -52,6 +52,26 @@ def _logit(x):
     return float(np.log(x / (1 - x)))
 
 
+# Stacked forecast, fitted on 1,720 replayed drops (Dec 3-4, the live tracker at k=128): per depth bin,
+# P(left) = sigmoid(w0 + w1 logit(belief) + w2 logit(price) + w3 (logit(price) - its previous value)
+#                   + w4 (logit(belief) - its previous value)), previous = the last game event this drop.
+# The price-move weight is negative mid-drop (the crowd's moves partly revert) and the belief-move weight
+# positive. Out of sample it found ~50% more gaps of 0.15+ than ENSEMBLE, with the same profit per share.
+STACK = [(0.25, 0.026, 1.162, 0.045, 0.063, -0.361), (0.5, -0.086, 0.662, 0.889, -0.339, 0.027),
+         (0.75, -0.065, 0.558, 0.69, -0.109, 0.252), (0.9, 0.033, 0.454, 0.716, -0.178, 0.364),
+         (9.0, -0.005, 0.781, 0.506, 0.065, 0.191)]
+
+
+def stack_forecast(belief, price_left, depth, prev_belief, prev_price) -> float:
+    lb, lp = _logit(belief), _logit(price_left)
+    dlb = lb - _logit(prev_belief) if prev_belief is not None else 0.0
+    dlp = lp - _logit(prev_price) if prev_price is not None else 0.0
+    for top, w0, w1, w2, w3, w4 in STACK:
+        if depth < top:
+            return float(1 / (1 + np.exp(-(w0 + w1 * lb + w2 * lp + w3 * dlp + w4 * dlb))))
+    return belief
+
+
 def ensemble_forecast(belief: float, price_left: float, depth: float) -> float:
     for top, a, b, c in ENSEMBLE:
         if depth < top:
@@ -126,7 +146,7 @@ class LiveTrader:
                  ens_gap=None, ens_size=2, ens_min_depth=0.25, ens_max_depth=0.75, ens_max_spend=2.0,
                  explore=False, explore_prob=0.3, explore_max=5, explore_min_gap=0.05, explore_min_depth=0.25,
                  explore_spend=4.0, seed=None, size_table=False, policy_file=None, explore_eps=0.0, explore_kmax=None,
-                 explore_wide=False, explore_boost_gap=None, explore_boost_kmin=5, explore_cheap_eps=None):
+                 explore_wide=False, forecast="ensemble", explore_boost_gap=None, explore_boost_kmin=5, explore_cheap_eps=None):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -181,6 +201,9 @@ class LiveTrader:
         self.policy_file, self.policy_mtime = policy_file, None
         self._load_policy()
         self.explore_eps, self.explore_wide = explore_eps, explore_wide
+        self.forecast_kind = forecast
+        self.prev_belief = self.prev_price = None
+        self.mom = (None, None)
         # Targeted exploration: at gaps of explore_boost_gap or more every decision takes a random count in
         # explore_boost_kmin..explore_kmax (the counts above the table's cap are where the value still rose),
         # and quotes under min_cost are explored with probability explore_cheap_eps instead of explore_eps.
@@ -227,6 +250,8 @@ class LiveTrader:
 
     def _reset_round(self):
         self._load_policy()
+        self.prev_belief = self.prev_price = None
+        self.mom = (None, None)
         self.began = None
         self.positions: dict[int, tuple] = {}
         self.tracked_to = -1
@@ -343,6 +368,8 @@ class LiveTrader:
             return
         t0 = time.perf_counter()
         belief = self.tracker.belief()
+        self.mom = (self.prev_belief, self.prev_price)  # the previous event's, for the stacked forecast
+        self.prev_belief, self.prev_price = belief, g["prices"]["left"]
         f = self.tracked_to
         x, y = self.positions[f]
         tx, ty = self.positions.get(g["frame"], (x, y))
@@ -414,6 +441,11 @@ class LiveTrader:
             "cost_left": c["left"], "cost_right": c["right"], "wanted": sides, "placed": placed,
             "think_ms": round((time.perf_counter() - t0) * 1000, 1), "dry": self.dry}) + "\n")
 
+    def _forecast(self, belief, price_left, depth):
+        if self.forecast_kind == "stack":
+            return stack_forecast(belief, price_left, depth, *self.mom)
+        return ensemble_forecast(belief, price_left, depth)
+
     def explore_budget(self, points):
         """Per-round spend limit for table/explore buys: --explore-spend points, or with --explore-spend 0,
         --spend-fraction of the points held at the start of the round."""
@@ -427,7 +459,7 @@ class LiveTrader:
             return
         self.explore_next = frame + 6  # one decision per batch
         depth = y / self.tracker.engine.board.last_row_y
-        pb = ensemble_forecast(belief, p["left"], depth)
+        pb = self._forecast(belief, p["left"], depth)
         gl, gr = pb - c["left"], 1 - pb - c["right"]
         side, gap = ("left", gl) if gl > gr else ("right", gr)
         cost = c[side]
@@ -477,7 +509,7 @@ class LiveTrader:
     def _ens_buy(self, belief, p, c, depth, frame, points, t):
         if not (self.ens_min_depth <= depth < self.ens_max_depth):
             return
-        pb = ensemble_forecast(belief, p["left"], depth)
+        pb = self._forecast(belief, p["left"], depth)
         gl, gr = pb - c["left"], 1 - pb - c["right"]
         side, gap = ("left", gl) if gl > gr else ("right", gr)
         cost = c[side]
