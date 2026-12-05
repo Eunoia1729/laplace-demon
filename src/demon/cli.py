@@ -191,7 +191,7 @@ def cmd_trade(a):
                         fade_only=a.fade_only, fade_min_price=a.fade_min_price,
                         fade_spend_fraction=a.fade_spend_fraction, auto_reset=a.auto_reset,
                         big_gap=a.big_gap, big_size=a.big_size, mid_gap=a.mid_gap, mid_size=a.mid_size, big_override=a.big_override, big_min_depth=a.big_min_depth, big_max_depth=a.big_max_depth, early_frames=a.early_frames, early_min=a.early_min,
-                        early_shrink=a.early_shrink, early_margin=a.early_margin, early_max=a.early_max, gap_rule=a.gap_rule, ensemble=a.ensemble, max_cost=a.max_cost, ens_gap=a.ens_gap, ens_size=a.ens_size, ens_min_depth=a.ens_min_depth, ens_max_depth=a.ens_max_depth, ens_max_spend=a.ens_max_spend, explore=a.explore, explore_prob=a.explore_prob, explore_max=a.explore_max, explore_min_gap=a.explore_min_gap, explore_min_depth=a.explore_min_depth, explore_spend=a.explore_spend, size_table=a.size_table, policy_file=a.policy_table, explore_eps=a.explore_eps, explore_kmax=a.explore_kmax, explore_wide=a.explore_wide, forecast=a.forecast, react_price=a.react_price, explore_boost_gap=a.explore_boost_gap, explore_boost_kmin=a.explore_boost_kmin, explore_cheap_eps=a.explore_cheap_eps, max_buys_per_second=a.max_rate, flow_gap=a.flow_gap, flow_prob=a.flow_prob, flow_split=a.flow_split, flow_spend_fraction=a.flow_spend_fraction, flow_max=a.flow_max, flow_shrink=a.flow_shrink, flow_table=a.flow_table, flow_eps=a.flow_eps, flow_kmax=a.flow_kmax)
+                        early_shrink=a.early_shrink, early_margin=a.early_margin, early_max=a.early_max, gap_rule=a.gap_rule, ensemble=a.ensemble, max_cost=a.max_cost, ens_gap=a.ens_gap, ens_size=a.ens_size, ens_min_depth=a.ens_min_depth, ens_max_depth=a.ens_max_depth, ens_max_spend=a.ens_max_spend, explore=a.explore, explore_prob=a.explore_prob, explore_max=a.explore_max, explore_min_gap=a.explore_min_gap, explore_min_depth=a.explore_min_depth, explore_spend=a.explore_spend, size_table=a.size_table, policy_file=a.policy_table, explore_eps=a.explore_eps, explore_kmax=a.explore_kmax, explore_wide=a.explore_wide, forecast=a.forecast, react_price=a.react_price, explore_boost_gap=a.explore_boost_gap, explore_boost_kmin=a.explore_boost_kmin, explore_cheap_eps=a.explore_cheap_eps, max_buys_per_second=a.max_rate, flow_gap=a.flow_gap, flow_prob=a.flow_prob, flow_split=a.flow_split, flow_spend_fraction=a.flow_spend_fraction, flow_max=a.flow_max, flow_shrink=a.flow_shrink, flow_table=a.flow_table, flow_eps=a.flow_eps, flow_kmax=a.flow_kmax, flow_rate=a.flow_rate)
     try:
         trader.run()
     except KeyboardInterrupt:
@@ -338,6 +338,8 @@ def main(argv=None):
                    help="flow share counts from the policy file's \"flow\" table, logged for the doubly robust learner")
     p.add_argument("--flow-eps", type=float, default=0.0, help="with --flow-table: chance of a random 0..--flow-kmax count")
     p.add_argument("--flow-kmax", type=int, default=10, help="with --flow-table: largest explored count")
+    p.add_argument("--flow-rate", type=int, default=None,
+                   help="flow sends at most this many shares a second, leaving the rest of --max-rate to table buys")
     p.add_argument("--flow-prob", type=float, default=1.0, help="chance a round trades flow (A/B within one account)")
     p.add_argument("--flow-split", type=float, default=0.5, help="flow uses the stacked forecast above this depth, the belief below")
     p.add_argument("--flow-spend-fraction", type=float, default=0.08, help="per-round flow spend, as a share of points")

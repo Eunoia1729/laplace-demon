@@ -153,7 +153,7 @@ class LiveTrader:
                  explore_spend=4.0, seed=None, size_table=False, policy_file=None, explore_eps=0.0, explore_kmax=None,
                  explore_wide=False, forecast="ensemble", react_price=False, explore_boost_gap=None, explore_boost_kmin=5, explore_cheap_eps=None,
                  flow_gap=None, flow_prob=1.0, flow_split=0.5, flow_spend_fraction=0.08, flow_max=(1,), flow_shrink=0.5,
-                 flow_table=False, flow_eps=0.0, flow_kmax=10):
+                 flow_table=False, flow_eps=0.0, flow_kmax=10, flow_rate=None):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -242,6 +242,10 @@ class LiveTrader:
         # the first gap column up is logged as an "explore" decision with src "flow" (k = 0 included), so the
         # doubly robust loop re-learns the flow table like the others.
         self.flow_table, self.flow_eps, self.flow_kmax = flow_table, flow_eps, flow_kmax
+        # Flow sends at most flow_rate shares a second (counting everything sent or queued), leaving the rest of
+        # the per-player limit to the table's buys: live, 22k shares a day were dropped at the limit, a quarter of
+        # them table buys worth +0.07 each, crowded out by flow shares worth nothing (gap < 0.06).
+        self.flow_rate = flow_rate
         self.pid = trader_id(self.data)
         self.raw = RawWriter(self.data / "raw")
         live = self.data / "live"
@@ -596,6 +600,15 @@ class LiveTrader:
                                          "price_left": p["left"], "cost_left": c["left"], "cost_right": c["right"],
                                          "wanted": [side] * n, "placed": placed, "dry": self.dry}) + "\n")
 
+    def _flow_room(self):
+        """Shares flow may still send this second under --flow-rate."""
+        if self.flow_rate is None:
+            return 10 ** 6
+        now = time.monotonic()
+        with self.rate_lock:
+            recent = sum(1 for s in self.sent if now - s < 1.0)
+        return max(0, self.flow_rate - recent - self.orders.qsize())
+
     def _flow(self, pl, cl, cr, frame, t):
         if frame <= 6:
             return
@@ -616,7 +629,7 @@ class LiveTrader:
         points = self.me.get("points", 0.0)
         start = self.round_start_points if self.round_start_points is not None else points
         n = 0
-        for _ in range(want):
+        for _ in range(min(want, self._flow_room())):
             if points - cost < self.min_points or self.flow_spent + cost > self.flow_spend_fraction * start:
                 break
             points -= cost
@@ -643,7 +656,7 @@ class LiveTrader:
         start = self.round_start_points if self.round_start_points is not None else points
         budget = self.flow_spend_fraction * start
         n = 0
-        for _ in range(k):
+        for _ in range(min(k, self._flow_room())):
             if points - cost < self.min_points or self.flow_spent + cost > budget:
                 break
             points -= cost
