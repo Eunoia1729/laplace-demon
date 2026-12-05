@@ -41,7 +41,7 @@ UNIT_FILE = Path("/etc/systemd/system/eunoiabot.service")
 LEGACY = ROOT.parent / "eunoiabot.service.legacy"
 PRE_FORECAST = ROOT.parent / "eunoiabot.service.preforecast"
 LAB_DROPIN = Path("/etc/systemd/system/eunoialab.service.d/experiment.conf")
-WINDOW, HALF_LIFE, ALPHA, MAX_TEST_HOURS = 72, 24, 0.05, 48
+WINDOW, HALF_LIFE, ALPHA, MAX_TEST_HOURS = 24, 24, 0.05, 48
 ROLLBACK_ROUNDS, BAR_HOURS = 1000, 48
 TABLE_ARGS = ("--min-cost 0.15 --size 0 --explore --size-table --policy-table data/policy.json --explore-max 10 "
               "--explore-eps 0 --explore-min-gap 0.05 --explore-min-depth 0 --explore-spend 0 "
@@ -60,7 +60,8 @@ def note(**kw):
 
 
 def landed_lines(unit, since):
-    out = sh("journalctl", "-u", unit, "-o", "short-unix", "--since", f"@{int(since)}", "--no-pager").stdout
+    # -g filters inside journalctl: the unfiltered output of a day of trading is too much for the job's memory cap
+    out = sh("journalctl", "-u", unit, "-o", "short-unix", "--since", f"@{int(since)}", "--no-pager", "-g", " landed ").stdout
     return [line for line in out.splitlines() if " landed " in line]
 
 
