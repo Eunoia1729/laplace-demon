@@ -316,3 +316,7 @@ The Show HN thread has comments from players and bot authors about what the top 
 - Flow by gap: < 0.06 −0.001 ± 0.004 (17,299 shares); 0.06–0.1 +0.016; 0.1–0.2 +0.043; ≥ 0.2 +0.088 ± 0.005. By quote: < 0.15 +0.070 (9,489 shares); > 0.85 −0.010. By depth: < 0.5 +0.022; ≥ 0.5 +0.033.
 - Our own rate limit dropped 22,000 shares (16,019 flow, 6,028 table), so zero-edge flow shares were taking slots from table buys worth +0.07.
 - **Change (09:00).** EunoiaBot now runs `--flow-gap 0.06 --flow-rate 6`: no flow in the zero-edge band, and flow sends at most 6 shares a second (counting everything sent or queued), leaving the rest of the 10/s limit to table buys. Unit backup: ~/eunoiabot.service.pregap06.
+
+## 5 Dec 20:15 UTC: EunoiaLab stopped
+
+EunoiaLab was down to 65 points, close to the 30-point floor, and I stopped it on request. The lab runner had been killed by the OOM killer at 19:02, so the lab traded nonstop with the L10 flow-table exploration (eps 0.3, k up to 10) instead of on its duty cycle. The runner is not restarted. Flow-table exploration at these sizes loses money; any further lab run needs a smaller kmax and a runner that survives memory pressure.
