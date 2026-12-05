@@ -320,3 +320,7 @@ The Show HN thread has comments from players and bot authors about what the top 
 ## 5 Dec 20:15 UTC: EunoiaLab stopped
 
 EunoiaLab was down to 65 points, close to the 30-point floor, and I stopped it on request. The lab runner had been killed by the OOM killer at 19:02, so the lab traded nonstop with the L10 flow-table exploration (eps 0.3, k up to 10) instead of on its duty cycle. The runner is not restarted. Flow-table exploration at these sizes loses money; any further lab run needs a smaller kmax and a runner that survives memory pressure.
+
+## 5 Dec 20:12 UTC: EunoiaBot back to flow gap 0.04
+
+Flow gap 0.06 with a cap of 6 flow buys per second made about 118 points an hour over 11 hours, against about 238 an hour for gap 0.04 over the 22 hours before it. Per-share profit went up, but the lost volume cost more than it saved. EunoiaBot is back on the gap 0.04 unit; the gap 0.06 unit is saved as ~/eunoiabot.service.gap06.
