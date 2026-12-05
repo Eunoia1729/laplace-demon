@@ -324,3 +324,7 @@ EunoiaLab was down to 65 points, close to the 30-point floor, and I stopped it o
 ## 5 Dec 20:12 UTC: EunoiaBot back to flow gap 0.04
 
 Flow gap 0.06 with a cap of 6 flow buys per second made about 118 points an hour over 11 hours, against about 238 an hour for gap 0.04 over the 22 hours before it. Per-share profit went up, but the lost volume cost more than it saved. EunoiaBot is back on the gap 0.04 unit; the gap 0.06 unit is saved as ~/eunoiabot.service.gap06.
+
+## 5 Dec 20:35 UTC: flow cap 5 vs 10, per-round A/B on EunoiaBot
+
+The cap of 5 flow shares per decision was a guess. With shrink 0.5 the LMSR size is under 5 almost always below gap 0.2 (1-3% of decisions), but at gap 0.2 and above it is over 5 in 39% of decisions, about 2,900 shares capped over 5,000 rounds. Those are the most profitable flow shares (+0.088 each), so EunoiaBot now draws the cap per round from {5, 10}; the landed line records it, and scripts/flow_ab.py splits by cap. Expected gain is small, about +0.03 per round, since our own price impact makes the extra shares cost more. Unit before this: ~/eunoiabot.service.pre10.
