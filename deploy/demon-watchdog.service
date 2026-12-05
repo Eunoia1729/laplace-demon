@@ -1,0 +1,7 @@
+[Unit]
+Description=Health check for the VM and EunoiaBot (deploy/vm_watchdog.sh)
+
+[Service]
+Type=oneshot
+ExecStart=/home/eunoia-mac/laplace-demon/deploy/vm_watchdog.sh
+MemoryMax=100M

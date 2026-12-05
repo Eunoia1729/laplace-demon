@@ -1,0 +1,13 @@
+[Unit]
+Description=EunoiaLab experiment queue (scripts/lab_runner.py)
+
+[Service]
+WorkingDirectory=/home/eunoia-mac/laplace-demon
+ExecStart=/home/eunoia-mac/laplace-demon/.venv/bin/python scripts/lab_runner.py
+# The reports it runs can be large; if one is OOM-killed, keep the runner alive.
+MemoryMax=200M
+OOMPolicy=continue
+Restart=on-failure
+RestartSec=30
+# However the runner stops, EunoiaLab stops with it, so the lab never trades unattended.
+ExecStopPost=/bin/systemctl stop eunoialab

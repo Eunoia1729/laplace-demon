@@ -328,3 +328,19 @@ Flow gap 0.06 with a cap of 6 flow buys per second made about 118 points an hour
 ## 5 Dec 20:35 UTC: flow cap 5 vs 10, per-round A/B on EunoiaBot
 
 The cap of 5 flow shares per decision was a guess. With shrink 0.5 the LMSR size is under 5 almost always below gap 0.2 (1-3% of decisions), but at gap 0.2 and above it is over 5 in 39% of decisions, about 2,900 shares capped over 5,000 rounds. Those are the most profitable flow shares (+0.088 each), so EunoiaBot now draws the cap per round from {5, 10}; the landed line records it, and scripts/flow_ab.py splits by cap. Expected gain is small, about +0.03 per round, since our own price impact makes the extra shares cost more. Unit before this: ~/eunoiabot.service.pre10.
+
+## 5 Dec 22:50 UTC: why EunoiaBot earns less, and VM upkeep
+
+**The decline is market-wide.** Points per hour for the top bots, in 3-hour blocks:
+
+| From (UTC) | foob | codergautam2 | martingale | EunoiaBot |
+|---|---|---|---|---|
+| 4 Dec 15:00 | 981 | 1,048 | 147 | 300 |
+| 4 Dec 21:00 | 953 | 945 | 127 | 295 |
+| 5 Dec 03:00 | 764 | 721 | 107 | 252 |
+| 5 Dec 09:00 | 484 | 445 | 85 | 84 |
+| 5 Dec 18:00 | 534 | 476 | 74 | 88 |
+
+Everyone's rate roughly halved, and yuzu-on-head stopped earning on 5 Dec around 09:00. The net order flow in the market went up over the same period (about 72 shares a round on 3 Dec, 81-121 on 5 Dec), so there is more bot trading and less losing money to take from. Our profit per share fell steadily in both trade types (table buys +0.09 to +0.04, flow +0.035 to about -0.01), and our tracker's accuracy lead over the market price shrank from about 0.010-0.030 Brier to 0.001-0.014. Fill slippage and round-trip time (median 103 ms) did not change. Neither flow cap (5 or 10) nor the gap 0.06 setting caused it.
+
+**VM upkeep.** The lab runner died at 19:02 because scripts/early_check.py loaded the whole 173 MB decision log (19 OOM kills since boot). It now streams. Old raw logs and live logs were archived to the laptop and trimmed on the VM. New in deploy/: a 1 GB swapfile, journal cap 100 MB, a daily cleanup timer (raw logs older than 2 days packed, packs kept 10 days, live logs kept 3 days), a 5-minute watchdog (EunoiaBot down or hung, points near the floor, low memory, disk, OOM kills, failed units) that writes to alerts.log and Cloud Logging, and two Cloud Monitoring alert policies (watchdog alert, VM down). The lab runner is now a proper unit that stops EunoiaLab whenever it stops; eunoialab is no longer enabled at boot.

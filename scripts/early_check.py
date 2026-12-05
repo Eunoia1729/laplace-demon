@@ -9,10 +9,18 @@ for f in sorted(glob.glob(f"{data}/raw/*/*.jsonl"))[-20:]:
             d = json.loads(l)
             if since <= d["t"] and d["data"].get("last_bucket"): ends.append((d["t"], d["data"]["last_bucket"]))
 ends.sort(); et = [e[0] for e in ends]
-dec = [json.loads(l) for l in open(f"{data}/live/decisions.jsonl")]
-dec = [d for d in dec if since <= d["t"] and d.get("kind") == "early" and d["placed"]]
-buys = [json.loads(l) for l in open(f"{data}/live/buys.jsonl")]
-buys = [b for b in buys if since <= b["t"] and b["ok"] and b.get("kind") == "early"]
+# Stream the logs and keep only the opening bets: loading the whole files (hundreds of MB) ran the
+# lab runner out of memory on the 1 GB VM.
+def early(path, keep):
+    out = []
+    for l in open(path):
+        if '"early"' in l:
+            r = json.loads(l)
+            if since <= r["t"] and r.get("kind") == "early" and keep(r):
+                out.append(r)
+    return out
+dec = early(f"{data}/live/decisions.jsonl", lambda d: d["placed"])
+buys = early(f"{data}/live/buys.jsonl", lambda b: b["ok"])
 bt = [b["t"] for b in buys]
 rows = []
 for d in dec:

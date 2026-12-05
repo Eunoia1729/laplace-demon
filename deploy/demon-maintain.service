@@ -1,0 +1,9 @@
+[Unit]
+Description=Disk housekeeping for laplace-demon (deploy/vm_maintain.sh)
+
+[Service]
+Type=oneshot
+User=eunoia-mac
+ExecStart=/home/eunoia-mac/laplace-demon/deploy/vm_maintain.sh
+Nice=19
+MemoryMax=150M
