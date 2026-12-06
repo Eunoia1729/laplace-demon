@@ -376,3 +376,26 @@ Per-round P&L from the leaderboard snapshot right after each round ends (exact: 
 **Learning loop back on.** B1 ran 825 rounds (EunoiaLab about 65 to 178 points). It was then replaced by L11: the same strategy flags as EunoiaBot, but on the lab's own table (lab/policy.json) with 10% random share counts (0-10) and a fixed 10-point budget per round, so retrain.py's doubly robust learner gets fresh exploration data again. B1's two per-round A/Bs (belief, flow cap) carry on inside L11. It keeps the 60/60 duty cycle and runs until replaced; a broke account resets to 10 points.
 
 **Duty cycle dropped.** The user is fine with EunoiaLab and EunoiaBot trading in the same batches, so after 280 rounds L11 was replaced by L12: the same flags, trading all the time.
+
+## 7 Dec: an RL policy that picks the side and the size
+
+Until now RL only sized trades: the side (and whether to trade) came from a fixed rule on the physics forecast, and a learned table chose the share count. The new `demon.rl` policy decides both. At every batch it sees 11 features (physics belief, market price, both quotes as gaps, depth, frame, price moves over about 1 and 5 batches, belief move, players online, quote spread) and picks one of 11 actions: hold, or buy 1/2/3/5/8 shares of left or right. It is a 64-64 tanh MLP with a softmax, numpy only.
+
+**Training.** Policy gradient on expected profit, with every action's return filled in. Once a round lands, both sides' outcomes are known whatever we did, so the return of buying n shares of a side is `fill * n * (won - quote - premium(n))`. Only the premium (fill price over the quote) is modelled: a regression on 143k logged explore decisions, with fill rate 0.75. The side needs no importance weights. Training data is mirrored left-right.
+
+**Data.** Every game event while betting was open in EunoiaBot's 4-6 Dec raw logs, joined to its logged belief (same timestamp): 266k rows, 18,489 rounds (scripts/rl_build.py).
+
+**Held-out result** (last 20% by time, 3,790 rounds; same reward model for both):
+
+| Policy | Per round |
+|---|---|
+| RL policy (greedy) | +0.58 ± 0.03 |
+| Current rules (forecast + table) | +0.34 ± 0.03 |
+| Difference | +0.25 ± 0.03 |
+
+- With fills 1 cent a share worse than the model, the difference is still +0.16; with 2 cents worse, +0.08.
+- The fill model checks out against real outcomes for game-event buys: within about 1 cent a share at every gap, a little optimistic below a gap of 0.03.
+- The gain comes from depth 0.5 and deeper, and from bigger sizes at gaps of 0.1 and up (about 6 shares where the table buys 1-3).
+- Trades at physics gaps under 0.1 add about nothing. About 2 shares a round go against the physics side, roughly break-even.
+
+**Live.** EunoiaLab runs it as L13 (`--rl-policy lab/rl_policy.json --rl-eps 0.1 --explore-spend 15`): 10% of decisions take a uniform random action, and every decision logs its features, action and probability. A new timer, demon-rl-train (every 3 h, nice 19, 300 MB cap, one BLAS thread, about 2 s of CPU per fit), retrains on the lab's own last 72 h once it has 300 rounds. It replaces the policy only if the new one beats the current one on the held-out rounds.

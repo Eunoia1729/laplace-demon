@@ -85,6 +85,7 @@ def ensemble_forecast(belief: float, price_left: float, depth: float) -> float:
 
 from demon import fast
 from demon import market as mk
+from demon import rl
 from demon.logger import BASE_URL, FULL_RETRY_SECONDS, USER_AGENT, RawWriter, iter_sse
 from demon.opponents import Agent, View
 from demon.physics import Engine, filtered_states
@@ -161,7 +162,8 @@ class LiveTrader:
                  explore_spend=4.0, seed=None, size_table=False, policy_file=None, explore_eps=0.0, explore_kmax=None,
                  explore_wide=False, forecast="ensemble", react_price=False, explore_boost_gap=None, explore_boost_kmin=5, explore_cheap_eps=None,
                  flow_gap=None, flow_prob=1.0, flow_split=0.5, flow_spend_fraction=0.08, flow_max=(1,), flow_shrink=0.5,
-                 flow_table=False, flow_eps=0.0, flow_kmax=10, flow_rate=None, belief_all_prob=0.0):
+                 flow_table=False, flow_eps=0.0, flow_kmax=10, flow_rate=None, belief_all_prob=0.0,
+                 rl_policy=None, rl_eps=0.1, rl_temp=1.0):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -274,6 +276,12 @@ class LiveTrader:
         fast.track(np.array([[200.0, 0.0, 0.0, 0.0]] * 4), np.zeros(4), [[200.0, 0.1]])
         fast.p_left_weighted(warm, np.ones(1), np.zeros(1, dtype=np.int64))
         self.belief_all_prob = belief_all_prob
+        # Learned side-and-size policy (demon.rl): at each batch it picks hold or buy 1-8 shares of either side.
+        # With probability rl_eps the action is uniform instead (exploration); each decision logs its features,
+        # action and probability, which scripts/rl_train.py learns from. The file is reloaded when it changes.
+        self.rl_file, self.rl_mtime, self.rl_pol = rl_policy, None, None
+        self.rl_eps, self.rl_temp = rl_eps, rl_temp
+        self._load_rl()
         self.tracker = Tracker()
         self._reset_round()
 
@@ -299,8 +307,26 @@ class LiveTrader:
                 raise
             log.warning("policy table not reloaded: %s", e)
 
+    def _load_rl(self):
+        if not self.rl_file:
+            return
+        try:
+            mtime = Path(self.rl_file).stat().st_mtime
+            if mtime == self.rl_mtime:
+                return
+            self.rl_pol = rl.Policy.load(self.rl_file)
+            self.rl_mtime = mtime
+            log.info("rl policy loaded from %s", self.rl_file)
+        except (OSError, ValueError, KeyError) as e:
+            if self.rl_pol is None:
+                raise
+            log.warning("rl policy not reloaded: %s", e)
+
     def _reset_round(self):
         self._load_policy()
+        self._load_rl()
+        self.rl_prices: list = []  # (frame, price_left) this drop, from game and price events
+        self.rl_prev_b, self.rl_next = None, 0
         self.last_state = None
         self.prev_belief = self.prev_price = None
         self.mom = (None, None)
@@ -439,7 +465,10 @@ class LiveTrader:
             self.early_done = True
             self._early_bet(belief, p, c, g["frame"], t)
         sides = self.agent.act(view)
-        if self.explore:
+        if self.rl_pol is not None:
+            self._rl(belief, p, c, y, g["frame"], g.get("online", 50), t)
+            sides = []
+        elif self.explore:
             self.last_state = (belief, x, y, f)
             self._explore(belief, p, c, x, y, f, g["frame"], t)
             sides = []
@@ -566,6 +595,49 @@ class LiveTrader:
                                          "budget": round(budget, 2), "src": self._src}) + "\n")
         self.explore_held[side] += n
 
+    def _rl(self, belief, p, c, y, frame, online, t):
+        prev_b, self.rl_prev_b = self.rl_prev_b, belief
+        self.rl_prices.append((frame, p["left"]))
+        if frame < self.rl_next:
+            return
+        self.rl_next = frame + 6  # one decision per batch
+        cl, cr = c["left"], c["right"]
+        if frame <= 6 or not (0.02 <= cl <= 0.98 and 0.02 <= cr <= 0.98):
+            return
+        depth = y / self.tracker.engine.board.last_row_y
+
+        def price_before(f):
+            for fr, pl in reversed(self.rl_prices):
+                if fr <= f:
+                    return pl
+            return p["left"]
+
+        x = rl.features(belief, p["left"], cl, cr, depth, frame, online, price_before(frame - 6),
+                        price_before(frame - 30), prev_b)
+        pi = self.rl_pol.probs(x, self.rl_temp)[0]
+        mix = (1 - self.rl_eps) * pi + self.rl_eps / rl.N_ACT
+        u, a = self.rng.random(), 0
+        while a < rl.N_ACT - 1 and u >= mix[a]:
+            u -= mix[a]
+            a += 1
+        side, k = rl.ACTIONS[a]
+        n, points = 0, self.me.get("points", 0.0)
+        if side is not None:
+            cost, budget = c[side], self.explore_budget(points)
+            for _ in range(k):
+                if points - cost < self.min_points or self.explore_spent + cost > budget:
+                    break
+                points -= cost
+                self.explore_spent += cost
+                n += 1
+                if not self.dry:
+                    self.orders.put((side, frame, cost, "rl"))
+        self.decisions.write(json.dumps({"t": t, "kind": "rl", "frame": frame, "depth": round(depth, 4),
+                                         "belief": round(belief, 4), "price_left": p["left"], "cost_left": cl,
+                                         "cost_right": cr, "online": online, "x": [round(float(v), 5) for v in x],
+                                         "a": a, "prob": round(float(mix[a]), 5), "greedy": int(pi.argmax()),
+                                         "side": side, "k": k, "placed": n, "spent": round(self.explore_spent, 3)}) + "\n")
+
     def _ens_buy(self, belief, p, c, depth, frame, points, t):
         if not (self.ens_min_depth <= depth < self.ens_max_depth):
             return
@@ -686,6 +758,8 @@ class LiveTrader:
     def on_price(self, data: list, t: float):
         """A batch just cleared: [frame, price_left, cost_left, cost_right]. Fade it if the crowd overshot."""
         frame, pl, cl, cr = data
+        if self.rl_pol is not None and self.betting_open:
+            self.rl_prices.append((frame, pl))
         if self.react_price and self.explore and self.betting_open and self.last_state is not None:
             b, x, y, f = self.last_state
             self._src = "price"

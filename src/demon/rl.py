@@ -1,0 +1,137 @@
+"""A learned trading policy that picks the side and the size of every buy (--rl-policy).
+
+At each batch of a drop the policy sees a feature vector (the physics belief, the market price and both
+quotes, depth, recent price and belief moves, players online) and picks one of ACTIONS: hold, or buy
+1/2/3/5/8 shares of left or right. It is a small MLP with a softmax over the actions, numpy only, so it
+runs on the 1 GB VM in microseconds.
+
+Training (scripts/rl_train.py) maximises the expected profit of the action distribution directly, a
+policy gradient with every action's return filled in: once a round lands, whether left or right won is
+known whatever we did, so the return of buying n shares of side s at a logged moment is
+    fill * n * (won_s - cost_s - premium(n, ...))
+where premium() is the fill price over the quote, regressed on our logged fills. Only that premium is a
+model; the side decision is learned from the outcomes themselves.
+"""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+
+ACTIONS = [(None, 0)] + [(s, k) for s in ("left", "right") for k in (1, 2, 3, 5, 8)]
+N_ACT = len(ACTIONS)
+# The action with the sides swapped, for mirrored training data.
+MIRROR = [0] + [6 + i for i in range(5)] + [1 + i for i in range(5)]
+FEATURES = ["logit_belief", "logit_price", "gap_left", "gap_right", "depth", "frame", "dprice_1", "dprice_5",
+            "dbelief", "online", "spread"]
+
+
+def logit(p):
+    p = np.clip(p, 1e-3, 1 - 1e-3)
+    return np.log(p / (1 - p))
+
+
+def features(belief, price_left, cost_left, cost_right, depth, frame, online, price_1=None, price_5=None,
+             prev_belief=None):
+    """The policy's inputs; arrays work too (the trainer builds them for many decisions at once).
+    price_1 / price_5: the left price about 1 and 5 batches earlier in this drop; prev_belief: the belief at
+    the previous decision (each defaults to the current value)."""
+    b, pl = np.asarray(belief, float), np.asarray(price_left, float)
+    p1 = pl if price_1 is None else np.asarray(price_1, float)
+    p5 = pl if price_5 is None else np.asarray(price_5, float)
+    pb = b if prev_belief is None else np.asarray(prev_belief, float)
+    lb, lp = logit(b), logit(pl)
+    cl, cr = np.asarray(cost_left, float), np.asarray(cost_right, float)
+    return np.stack(np.broadcast_arrays(
+        lb, lp, b - cl, 1 - b - cr, np.asarray(depth, float), np.asarray(frame, float) / 500,
+        lp - logit(p1), lp - logit(p5), lb - logit(pb), np.asarray(online, float) / 50, cl + cr - 1), axis=-1)
+
+
+def mirror(X):
+    """The same moments seen with left and right swapped."""
+    M = X.copy()
+    for i in (0, 1, 6, 7, 8):
+        M[..., i] = -X[..., i]
+    M[..., 2], M[..., 3] = X[..., 3], X[..., 2]
+    return M
+
+
+class Policy:
+    """MLP: standardised features -> tanh(64) -> tanh(64) -> action logits."""
+
+    def __init__(self, params: dict):
+        self.p = {k: np.asarray(v, float) for k, v in params.items()}
+
+    @classmethod
+    def new(cls, mean, std, hidden=64, seed=0):
+        rng = np.random.default_rng(seed)
+        d = len(FEATURES)
+        return cls({"mean": mean, "std": std,
+                    "W1": rng.normal(0, 1 / math.sqrt(d), (d, hidden)), "b1": np.zeros(hidden),
+                    "W2": rng.normal(0, 1 / math.sqrt(hidden), (hidden, hidden)), "b2": np.zeros(hidden),
+                    "W3": np.zeros((hidden, N_ACT)), "b3": np.zeros(N_ACT)})
+
+    @classmethod
+    def load(cls, path):
+        return cls(json.loads(Path(path).read_text())["params"])
+
+    def save(self, path, **meta):
+        tmp = Path(str(path) + ".tmp")
+        tmp.write_text(json.dumps({"params": {k: v.tolist() for k, v in self.p.items()}, **meta}))
+        tmp.replace(path)
+
+    def forward(self, X):
+        p = self.p
+        Z = (X - p["mean"]) / p["std"]
+        H1 = np.tanh(Z @ p["W1"] + p["b1"])
+        H2 = np.tanh(H1 @ p["W2"] + p["b2"])
+        return Z, H1, H2, H2 @ p["W3"] + p["b3"]
+
+    def probs(self, X, temp=1.0):
+        logits = self.forward(np.atleast_2d(X))[3] / temp
+        logits -= logits.max(axis=1, keepdims=True)
+        e = np.exp(logits)
+        return e / e.sum(axis=1, keepdims=True)
+
+
+class Premium:
+    """Fill price over the quote for n shares, linear in (n - 1, depth, quote, the side's gap clipped at 0),
+    and the share of placed buys that fill."""
+
+    def __init__(self, beta=(0.125, 0.015, 0.003, -0.177, 0.488), fill=1.0):
+        self.beta, self.fill = np.asarray(beta, float), float(fill)
+
+    @staticmethod
+    def design(n, depth, cost, gap):
+        n, depth, cost, gap = np.broadcast_arrays(*(np.asarray(v, float) for v in (n, depth, cost, gap)))
+        return np.stack([np.ones_like(n), n - 1, depth, cost, np.clip(gap, 0, None)], axis=-1)
+
+    @classmethod
+    def fit(cls, n, depth, cost, gap, paid_over, filled, placed, w=None):
+        """n/depth/cost/gap per decision with fills; paid_over: mean fill price minus quote."""
+        X = cls.design(n, depth, cost, gap)
+        if len(X) < 50:
+            return cls()
+        sw = np.sqrt(np.ones(len(X)) if w is None else np.asarray(w, float))[:, None]
+        beta = np.linalg.lstsq(X * sw, np.asarray(paid_over) * sw[:, 0], rcond=None)[0]
+        return cls(beta, np.sum(filled) / max(1, np.sum(placed)))
+
+    def to_dict(self):
+        return {"beta": self.beta.tolist(), "fill": self.fill}
+
+
+def returns(X, won_left, prem: Premium):
+    """Return of every action at each logged moment: R[i, a]. X: features (unstandardised)."""
+    depth = X[:, 4]
+    b = 1 / (1 + np.exp(-X[:, 0]))
+    cl, cr = b - X[:, 2], 1 - b - X[:, 3]  # the quotes, recovered from the gap features
+    R = np.zeros((len(X), N_ACT))
+    for a, (side, n) in enumerate(ACTIONS):
+        if side is None:
+            continue
+        cost, won, gap = (cl, won_left, X[:, 2]) if side == "left" else (cr, 1 - won_left, X[:, 3])
+        pr = Premium.design(n, depth, cost, gap) @ prem.beta
+        R[:, a] = prem.fill * n * (won - cost - pr)
+    return R
