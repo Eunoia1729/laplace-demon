@@ -102,12 +102,15 @@ class Tracker:
         self.n, self.rng, self.edge_std, self.jitter = particles, rng or np.random.default_rng(), edge_std, jitter
         self.engine = Engine()
         self.path: list = []
+        self.all_particles = False  # belief over every weighted particle (see fast.p_left_weighted)
+        self.seed_base = 0
 
     def start(self, first):
         self.s = np.zeros((self.n, 4))
         self.s[:, 0] = first[0] + self.rng.uniform(-0.05, 0.05, self.n)
         self.logw = np.zeros(self.n)
         self.path = [first]
+        self.seed_base = int(self.rng.integers(1 << 30))
 
     def observe(self, pos):
         """The next frame's rounded position."""
@@ -127,6 +130,11 @@ class Tracker:
 
     def belief(self, k=128) -> float:
         w = np.exp(self.logw - self.logw.max())
+        # Rollouts from high up are long: on the VM all 500 particles take 54 ms at depth 0.5-0.75
+        # (15 ms for 128) but 21 ms past 0.75 (5 ms), so the full estimate starts at depth 0.75,
+        # where most decisions are, to keep within the 0.1 s batch.
+        if self.all_particles and self.path and self.path[-1][1] >= 0.75 * self.engine.board.last_row_y:
+            return fast.p_left_weighted(self.s, w, np.arange(self.seed_base, self.seed_base + self.n))
         pick = self.rng.choice(self.n, size=k, p=w / w.sum())
         return fast.p_left(self.s[pick])
 
@@ -153,7 +161,7 @@ class LiveTrader:
                  explore_spend=4.0, seed=None, size_table=False, policy_file=None, explore_eps=0.0, explore_kmax=None,
                  explore_wide=False, forecast="ensemble", react_price=False, explore_boost_gap=None, explore_boost_kmin=5, explore_cheap_eps=None,
                  flow_gap=None, flow_prob=1.0, flow_split=0.5, flow_spend_fraction=0.08, flow_max=(1,), flow_shrink=0.5,
-                 flow_table=False, flow_eps=0.0, flow_kmax=10, flow_rate=None):
+                 flow_table=False, flow_eps=0.0, flow_kmax=10, flow_rate=None, belief_all_prob=0.0):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -264,6 +272,8 @@ class LiveTrader:
         fast.advance(warm.copy(), 1)
         fast.p_left(warm)
         fast.track(np.array([[200.0, 0.0, 0.0, 0.0]] * 4), np.zeros(4), [[200.0, 0.1]])
+        fast.p_left_weighted(warm, np.ones(1), np.zeros(1, dtype=np.int64))
+        self.belief_all_prob = belief_all_prob
         self.tracker = Tracker()
         self._reset_round()
 
@@ -311,6 +321,8 @@ class LiveTrader:
         self.flow_spent, self.flow_n = 0.0, 0
         self.flow_g = self.rng.choice(self.flow_gap) if self.flow_on else None
         self.flow_k = self.rng.choice(self.flow_max) if self.flow_on else None
+        self.belief_all = self.rng.random() < self.belief_all_prob
+        self.tracker.all_particles = self.belief_all
         self.recent: list = []  # (time, side, shares) the main strategy just sent, not crowd
         self.agent.reset(np.random.default_rng())
         self.agent.name = "hero"
@@ -733,7 +745,8 @@ class LiveTrader:
             self.rounds_done += 1
             log.info("round %d landed %s: bought %d (%.2f spent); points %.2f%s",
                      self.rounds_done, bucket, self.round_buys, self.spent, self.me.get("points", float("nan")),
-                     f"; flow {int(self.flow_on)} {self.flow_n} {self.flow_g} {self.flow_k}" if self.flow_gap is not None else "")
+                     (f"; flow {int(self.flow_on)} {self.flow_n} {self.flow_g} {self.flow_k}" if self.flow_gap is not None else "")
+                     + (f"; belief {'all' if self.belief_all else 'k128'}" if self.belief_all_prob else ""))
         self._reset_round()
         if self.max_rounds and self.rounds_done >= self.max_rounds:
             self.stop.set()
