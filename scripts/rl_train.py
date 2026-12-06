@@ -177,6 +177,9 @@ def main():
     ap.add_argument("--hidden", type=int, default=64)
     ap.add_argument("--tau", type=float, default=0.01)
     ap.add_argument("--min-rounds", type=int, default=300, help="--lab: need this many rounds to retrain")
+    ap.add_argument("--extra", help="--lab: also train on this rl_build set (older rounds, e.g. EunoiaBot's)")
+    ap.add_argument("--extra-rows", type=int, default=120000)
+    ap.add_argument("--prem", help="premium as JSON {\"beta\": [...], \"fill\": f} instead of the fitted one")
     a = ap.parse_args()
 
     if a.npz:
@@ -188,10 +191,23 @@ def main():
         j = subprocess.run(["journalctl", "-u", "eunoialab", "-o", "short-unix", "--since", f"-{int(a.hours) + 1}h",
                             "--no-pager", "-g", "landed"], capture_output=True, text=True).stdout
         X, won, rnd, t, pf = lab_rows(a.lab, a.hours, j)
-        prem = fit_premium(pf)
+        if len(pf) >= 200:
+            prem = fit_premium(pf)
+        else:  # too few of our own fills yet: the one the current policy was trained with
+            cur_meta = json.loads(Path(a.out).read_text()) if Path(a.out).exists() else {}
+            prem = Premium(**cur_meta["premium"]) if "premium" in cur_meta else Premium()
+        if a.extra and len(X):
+            z = np.load(a.extra)
+            keep = np.argsort(z["t"])[-a.extra_rows:]  # the newest rows: memory on the VM
+            X = np.concatenate([z["X"][keep], X])
+            won = np.concatenate([z["won"][keep], won])
+            rnd = np.concatenate([z["rnd"][keep] - 10 ** 6, rnd])
+            t = np.concatenate([z["t"][keep], t])
+    if a.prem:
+        prem = Premium(**json.loads(a.prem))
     nr = len(np.unique(rnd))
     print(f"rows {len(X)}  rounds {nr}  premium {np.round(prem.beta, 3).tolist()} fill {prem.fill:.3f}")
-    if a.lab and nr < a.min_rounds:
+    if a.lab and len(np.unique(rnd[rnd >= 0])) < a.min_rounds:
         print("not enough rounds yet")
         return
     order = np.argsort(t, kind="stable")

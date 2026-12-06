@@ -5,7 +5,7 @@ Description=Retrain EunoiaLab's side-and-size policy on its own rounds (scripts/
 Type=oneshot
 WorkingDirectory=/home/eunoia-mac/laplace-demon
 Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
-ExecStart=/bin/sh -c 'date -u >> lab/rl/train.log; .venv/bin/python scripts/rl_train.py --lab lab --out lab/rl_policy.json --hours 72 >> lab/rl/train.log 2>&1'
+ExecStart=/bin/sh -c 'date -u >> lab/rl/train.log; .venv/bin/python scripts/rl_train.py --lab lab --out lab/rl_policy.json --hours 72 --extra lab/rl/hist.npz >> lab/rl/train.log 2>&1'
 Nice=19
 CPUQuota=50%
 MemoryMax=300M

@@ -614,8 +614,16 @@ class LiveTrader:
 
         x = rl.features(belief, p["left"], cl, cr, depth, frame, online, price_before(frame - 6),
                         price_before(frame - 30), prev_b)
-        pi = self.rl_pol.probs(x, self.rl_temp)[0]
-        mix = (1 - self.rl_eps) * pi + self.rl_eps / rl.N_ACT
+        pi = self.rl_pol.probs(x, max(self.rl_temp, 1e-6))[0]
+        g = int(pi.argmax())
+        base = pi if self.rl_temp > 0 else np.eye(rl.N_ACT)[g]
+        # Exploration only varies the size: the outcome of either side is known after the round whatever we
+        # did, so the side needs none; fills of other sizes are what the learner can't see otherwise. With
+        # probability rl_eps: the greedy side (the physics-favoured one when the policy holds), 0..KMAX shares.
+        es = rl.ACTIONS[g][0] or ("left" if x[2] >= x[3] else "right")
+        local = np.zeros(rl.N_ACT)
+        local[[rl.action(es, k) for k in range(rl.KMAX + 1)]] = 1 / (rl.KMAX + 1)
+        mix = (1 - self.rl_eps) * base + self.rl_eps * local
         u, a = self.rng.random(), 0
         while a < rl.N_ACT - 1 and u >= mix[a]:
             u -= mix[a]
@@ -635,7 +643,7 @@ class LiveTrader:
         self.decisions.write(json.dumps({"t": t, "kind": "rl", "frame": frame, "depth": round(depth, 4),
                                          "belief": round(belief, 4), "price_left": p["left"], "cost_left": cl,
                                          "cost_right": cr, "online": online, "x": [round(float(v), 5) for v in x],
-                                         "a": a, "prob": round(float(mix[a]), 5), "greedy": int(pi.argmax()),
+                                         "a": a, "prob": round(float(mix[a]), 5), "greedy": g,
                                          "side": side, "k": k, "placed": n, "spent": round(self.explore_spent, 3)}) + "\n")
 
     def _ens_buy(self, belief, p, c, depth, frame, points, t):

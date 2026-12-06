@@ -2,7 +2,7 @@
 
 At each batch of a drop the policy sees a feature vector (the physics belief, the market price and both
 quotes, depth, recent price and belief moves, players online) and picks one of ACTIONS: hold, or buy
-1/2/3/5/8 shares of left or right. It is a small MLP with a softmax over the actions, numpy only, so it
+1 to 10 shares of left or right. It is a small MLP with a softmax over the actions, numpy only, so it
 runs on the 1 GB VM in microseconds.
 
 Training (scripts/rl_train.py) maximises the expected profit of the action distribution directly, a
@@ -20,10 +20,14 @@ from pathlib import Path
 
 import numpy as np
 
-ACTIONS = [(None, 0)] + [(s, k) for s in ("left", "right") for k in (1, 2, 3, 5, 8)]
+KMAX = 10
+ACTIONS = [(None, 0)] + [(s, k) for s in ("left", "right") for k in range(1, KMAX + 1)]
 N_ACT = len(ACTIONS)
-# The action with the sides swapped, for mirrored training data.
-MIRROR = [0] + [6 + i for i in range(5)] + [1 + i for i in range(5)]
+
+
+def action(side, k):
+    """Index of buying k shares of side (k = 0: hold)."""
+    return 0 if not k else (k if side == "left" else KMAX + k)
 FEATURES = ["logit_belief", "logit_price", "gap_left", "gap_right", "depth", "frame", "dprice_1", "dprice_5",
             "dbelief", "online", "spread"]
 

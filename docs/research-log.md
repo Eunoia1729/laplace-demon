@@ -399,3 +399,28 @@ Until now RL only sized trades: the side (and whether to trade) came from a fixe
 - Trades at physics gaps under 0.1 add about nothing. About 2 shares a round go against the physics side, roughly break-even.
 
 **Live.** EunoiaLab runs it as L13 (`--rl-policy lab/rl_policy.json --rl-eps 0.1 --explore-spend 15`): 10% of decisions take a uniform random action, and every decision logs its features, action and probability. A new timer, demon-rl-train (every 3 h, nice 19, 300 MB cap, one BLAS thread, about 2 s of CPU per fit), retrains on the lab's own last 72 h once it has 300 rounds. It replaces the policy only if the new one beats the current one on the held-out rounds.
+
+**L13 live: a loss.** Over 2 hours, about 560 rounds each:
+
+| Bot | Per round | Points |
+|---|---|---|
+| EunoiaLab (RL v1) | -0.28 ± 0.12 | 156 to 3, broke |
+| EunoiaBot | +0.49 ± 0.10 | |
+
+Of the -166 points on RL buys, -128 came from non-greedy actions: softmax sampling plus 10% uniform random actions, which include buying the wrong side. Fills were also worse than the model at every gap above 0.1:
+
+| Gap | Paid over the quote (live) | Model |
+|---|---|---|
+| 0.15-0.2 | +0.145 | +0.106 |
+| 0.2-0.3 | +0.211 | +0.148 |
+| 0.3+ | +0.322 | +0.238 |
+
+80-95% of placed shares filled live, against 75% in the fit. At gaps of 0.2 and up, the premium ate the whole edge (won minus quote +0.278, premium +0.279). Those are the batches where EunoiaBot and the crowd buy too.
+
+**RL v2 (L14).**
+- Actions: 0-10 shares a side, 21 in all.
+- Trained with the premium fitted on L13's live fills: slope on gap 0.74 (was 0.52), fill rate 0.945.
+- Held-out under that premium: +0.18 a round against +0.06 for the rules. It buys 1-3 shares, not 5-8.
+- That premium is pessimistic for a bot trading alone: under it the rules score +0.06, while EunoiaBot really makes about +0.5.
+- Live it always takes the best action. Exploration (5%) varies only the share count on the chosen side, since the side's outcome is known after the round anyway.
+- The VM retrain now adds the newest 120k historical rows (lab/rl/hist.npz) to the lab's own. First run: 23 s CPU, kept v2 (new minus current -0.05 ± 0.03).
