@@ -344,3 +344,21 @@ The cap of 5 flow shares per decision was a guess. With shrink 0.5 the LMSR size
 Everyone's rate roughly halved, and yuzu-on-head stopped earning on 5 Dec around 09:00. The net order flow in the market went up over the same period (about 72 shares a round on 3 Dec, 81-121 on 5 Dec), so there is more bot trading and less losing money to take from. Our profit per share fell steadily in both trade types (table buys +0.09 to +0.04, flow +0.035 to about -0.01), and our tracker's accuracy lead over the market price shrank from about 0.010-0.030 Brier to 0.001-0.014. Fill slippage and round-trip time (median 103 ms) did not change. Neither flow cap (5 or 10) nor the gap 0.06 setting caused it.
 
 **VM upkeep.** The lab runner died at 19:02 because scripts/early_check.py loaded the whole 173 MB decision log (19 OOM kills since boot). It now streams. Old raw logs and live logs were archived to the laptop and trimmed on the VM. New in deploy/: a 1 GB swapfile, journal cap 100 MB, a daily cleanup timer (raw logs older than 2 days packed, packs kept 10 days, live logs kept 3 days), a 5-minute watchdog (EunoiaBot down or hung, points near the floor, low memory, disk, OOM kills, failed units) that writes to alerts.log and Cloud Logging, and two Cloud Monitoring alert policies (watchdog alert, VM down). The lab runner is now a proper unit that stops EunoiaLab whenever it stops; eunoialab is no longer enabled at boot.
+
+## 6 Dec: what the top bots do that we don't
+
+Per-round P&L from the leaderboard snapshot right after each round ends (exact: it matches our own `me` points), 3,112 rounds from 12 sampled hours on 3-5 Dec:
+
+| Bot | Mean/round | Up in | Upset rounds* | Other rounds | Corr. with players online |
+|---|---|---|---|---|---|
+| foob | +2.79 | 79% | +4.20 | +2.64 | +0.12 |
+| codergautam2 | +2.82 | 77% | +4.59 | +2.63 | +0.14 |
+| EunoiaBot | +1.24 | 67% | -0.30 | +1.44 | +0.02 |
+
+*Upset: the eventual winner was priced under 0.3 at mid-drop (10% of rounds).
+
+- Regressed on the money winner-side buyers made in each stage of the drop, foob and codergautam2 earn a flat ~+2.1 a round plus more when the winner moves in the first half (stage 0.25-0.5 strongest); nothing from the last 10%. They are not late snipers.
+- In upset rounds our mid-drop forecast was as wrong as the market (winner at 0.36-0.38 for both at depth 0.5-0.75). The leaders still made more in those rounds, so they hold cheap winner shares the market and we priced as losers.
+- Fading price jumps with no forecast loses 0.02-0.06 a share after fills at every stage and size, so it is not plain contrarian trading.
+- Players online fell from about 80 (3-4 Dec) to about 50 (5 Dec); the leaders' profit rises with it.
+- Working theory: the mid-drop price is largely set by the leaders' own estimates, which are more precise than ours. They profit by correcting other players' trades by a few cents, many times a round. Our Monte Carlo belief at k = 128 has about ±0.03 of sampling noise, the size of the gaps they trade, so our small-gap trades select on our own noise (flow at gap < 0.06 earned nothing). Next: cut belief noise (fixed per-round nudge draws so the belief changes only with new positions, more samples, or a faster VM) and test small-gap trading again.
