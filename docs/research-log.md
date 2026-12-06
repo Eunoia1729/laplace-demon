@@ -374,3 +374,5 @@ Per-round P&L from the leaderboard snapshot right after each round ends (exact: 
 **A/Bs moved to EunoiaLab.** Experiments stay off the main account, so EunoiaBot went back to one flow cap (5) and the k = 128 belief, keeping gap 0.2 (unit before: ~/eunoiabot.service.prelabonly). EunoiaLab now runs B1: EunoiaBot's flags (same size table) plus both per-round A/Bs (`--flow-max 5,10 --belief-all-prob 0.5`), on a 60/60-minute duty cycle, for 1,500 rounds or until it falls under 25 points.
 
 **Learning loop back on.** B1 ran 825 rounds (EunoiaLab about 65 to 178 points). It was then replaced by L11: the same strategy flags as EunoiaBot, but on the lab's own table (lab/policy.json) with 10% random share counts (0-10) and a fixed 10-point budget per round, so retrain.py's doubly robust learner gets fresh exploration data again. B1's two per-round A/Bs (belief, flow cap) carry on inside L11. It keeps the 60/60 duty cycle and runs until replaced; a broke account resets to 10 points.
+
+**Duty cycle dropped.** The user is fine with EunoiaLab and EunoiaBot trading in the same batches, so after 280 rounds L11 was replaced by L12: the same flags, trading all the time.
