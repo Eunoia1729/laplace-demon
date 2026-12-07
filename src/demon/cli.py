@@ -192,7 +192,7 @@ def cmd_trade(a):
                         fade_spend_fraction=a.fade_spend_fraction, auto_reset=a.auto_reset,
                         big_gap=a.big_gap, big_size=a.big_size, mid_gap=a.mid_gap, mid_size=a.mid_size, big_override=a.big_override, big_min_depth=a.big_min_depth, big_max_depth=a.big_max_depth, early_frames=a.early_frames, early_min=a.early_min,
                         early_shrink=a.early_shrink, early_margin=a.early_margin, early_max=a.early_max, gap_rule=a.gap_rule, ensemble=a.ensemble, max_cost=a.max_cost, ens_gap=a.ens_gap, ens_size=a.ens_size, ens_min_depth=a.ens_min_depth, ens_max_depth=a.ens_max_depth, ens_max_spend=a.ens_max_spend, explore=a.explore, explore_prob=a.explore_prob, explore_max=a.explore_max, explore_min_gap=a.explore_min_gap, explore_min_depth=a.explore_min_depth, explore_spend=a.explore_spend, size_table=a.size_table, policy_file=a.policy_table, explore_eps=a.explore_eps, explore_kmax=a.explore_kmax, explore_wide=a.explore_wide, forecast=a.forecast, react_price=a.react_price, explore_boost_gap=a.explore_boost_gap, explore_boost_kmin=a.explore_boost_kmin, explore_cheap_eps=a.explore_cheap_eps, max_buys_per_second=a.max_rate, flow_gap=a.flow_gap, flow_prob=a.flow_prob, flow_split=a.flow_split, flow_spend_fraction=a.flow_spend_fraction, flow_max=a.flow_max, flow_shrink=a.flow_shrink, flow_table=a.flow_table, flow_eps=a.flow_eps, flow_kmax=a.flow_kmax, flow_rate=a.flow_rate, belief_all_prob=a.belief_all_prob,
-                        rl_policy=a.rl_policy, rl_eps=a.rl_eps, rl_temp=a.rl_temp, rl_span=a.rl_span)
+                        rl_policy=a.rl_policy, rl_eps=a.rl_eps, rl_temp=a.rl_temp, rl_span=a.rl_span, rl_alt_hours=a.rl_alt_hours)
     try:
         trader.run()
     except KeyboardInterrupt:
@@ -301,6 +301,7 @@ def main(argv=None):
     p.add_argument("--rl-policy", help="learned side-and-size policy (demon.rl JSON, from scripts/rl_train.py); replaces the other strategies")
     p.add_argument("--rl-eps", type=float, default=0.1, help="--rl-policy: chance of exploring: the chosen side with a uniform 0-10 share count")
     p.add_argument("--rl-span", type=int, default=2, help="--rl-policy: explored counts lie within this of the greedy count")
+    p.add_argument("--rl-alt-hours", action="store_true", help="--rl-policy only in odd UTC hours; the other strategies in even ones")
     p.add_argument("--rl-temp", type=float, default=1.0, help="--rl-policy: softmax temperature; 0 = always the best action (plus --rl-eps size exploration)")
     p.add_argument("--auto-reset", action="store_true", help="test accounts: reset to 10 points when broke")
     p.add_argument("--big-gap", type=float, help="forecast minus quote at which to buy --big-size shares")

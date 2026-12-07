@@ -1,0 +1,9 @@
+[Unit]
+Description=Guard EunoiaBot's hourly RL test (scripts/rl_ab_guard.py)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/eunoia-mac/laplace-demon
+ExecStart=/home/eunoia-mac/laplace-demon/.venv/bin/python scripts/rl_ab_guard.py
+Nice=10
+MemoryMax=150M

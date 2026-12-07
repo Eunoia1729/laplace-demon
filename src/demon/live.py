@@ -163,7 +163,7 @@ class LiveTrader:
                  explore_wide=False, forecast="ensemble", react_price=False, explore_boost_gap=None, explore_boost_kmin=5, explore_cheap_eps=None,
                  flow_gap=None, flow_prob=1.0, flow_split=0.5, flow_spend_fraction=0.08, flow_max=(1,), flow_shrink=0.5,
                  flow_table=False, flow_eps=0.0, flow_kmax=10, flow_rate=None, belief_all_prob=0.0,
-                 rl_policy=None, rl_eps=0.1, rl_temp=1.0, rl_span=2):
+                 rl_policy=None, rl_eps=0.1, rl_temp=1.0, rl_span=2, rl_alt_hours=False):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -281,6 +281,8 @@ class LiveTrader:
         # action and probability, which scripts/rl_train.py learns from. The file is reloaded when it changes.
         self.rl_file, self.rl_mtime, self.rl_pol = rl_policy, None, None
         self.rl_eps, self.rl_temp, self.rl_span = rl_eps, rl_temp, rl_span
+        # A/B by the hour: the policy trades in odd UTC hours, the other strategies (table, flow) in even ones.
+        self.rl_alt = rl_alt_hours
         self._load_rl()
         self.tracker = Tracker()
         self._reset_round()
@@ -348,6 +350,9 @@ class LiveTrader:
         self.flow_g = self.rng.choice(self.flow_gap) if self.flow_on else None
         self.flow_k = self.rng.choice(self.flow_max) if self.flow_on else None
         self.belief_all = self.rng.random() < self.belief_all_prob
+        self.rl_active = self.rl_pol is not None and (not self.rl_alt or time.gmtime().tm_hour % 2 == 1)
+        if self.rl_alt and self.rl_active:
+            self.flow_on = False
         self.tracker.all_particles = self.belief_all
         self.recent: list = []  # (time, side, shares) the main strategy just sent, not crowd
         self.agent.reset(np.random.default_rng())
@@ -465,7 +470,7 @@ class LiveTrader:
             self.early_done = True
             self._early_bet(belief, p, c, g["frame"], t)
         sides = self.agent.act(view)
-        if self.rl_pol is not None:
+        if self.rl_active:
             self._rl(belief, p, c, y, g["frame"], g.get("online", 50), t)
             sides = []
         elif self.explore:
@@ -768,7 +773,7 @@ class LiveTrader:
     def on_price(self, data: list, t: float):
         """A batch just cleared: [frame, price_left, cost_left, cost_right]. Fade it if the crowd overshot."""
         frame, pl, cl, cr = data
-        if self.rl_pol is not None and self.betting_open:
+        if self.rl_active and self.betting_open:
             self.rl_prices.append((frame, pl))
         if self.react_price and self.explore and self.betting_open and self.last_state is not None:
             b, x, y, f = self.last_state
@@ -830,7 +835,8 @@ class LiveTrader:
             log.info("round %d landed %s: bought %d (%.2f spent); points %.2f%s",
                      self.rounds_done, bucket, self.round_buys, self.spent, self.me.get("points", float("nan")),
                      (f"; flow {int(self.flow_on)} {self.flow_n} {self.flow_g} {self.flow_k}" if self.flow_gap is not None else "")
-                     + (f"; belief {'all' if self.belief_all else 'k128'}" if self.belief_all_prob else ""))
+                     + (f"; belief {'all' if self.belief_all else 'k128'}" if self.belief_all_prob else "")
+                     + (f"; mode {'rl' if self.rl_active else 'base'}" if self.rl_alt else ""))
         self._reset_round()
         if self.max_rounds and self.rounds_done >= self.max_rounds:
             self.stop.set()

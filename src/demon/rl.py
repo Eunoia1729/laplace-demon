@@ -101,16 +101,20 @@ class Policy:
 
 
 class Premium:
-    """Fill price over the quote for n shares, linear in (n - 1, depth, quote, the side's gap clipped at 0),
-    and the share of placed buys that fill."""
+    """Fill price over the quote for n shares: linear in (n - 1, depth, quote) and piecewise linear in the side's
+    physics gap (clipped at 0, kinks at 0.1 and 0.2: the crowd piles in at big gaps); and the share of placed
+    buys that fill."""
 
-    def __init__(self, beta=(0.125, 0.015, 0.003, -0.177, 0.488), fill=1.0):
-        self.beta, self.fill = np.asarray(beta, float), float(fill)
+    def __init__(self, beta=(-0.005, 0.007, -0.012, 0.024, 0.524, 0.0, 0.0), fill=1.0):
+        beta = list(beta)
+        self.beta, self.fill = np.asarray(beta + [0.0] * (7 - len(beta)), float), float(fill)
 
     @staticmethod
     def design(n, depth, cost, gap):
         n, depth, cost, gap = np.broadcast_arrays(*(np.asarray(v, float) for v in (n, depth, cost, gap)))
-        return np.stack([np.ones_like(n), n - 1, depth, cost, np.clip(gap, 0, None)], axis=-1)
+        g = np.clip(gap, 0, None)
+        return np.stack([np.ones_like(n), n - 1, depth, cost, g, np.clip(g - 0.1, 0, None),
+                         np.clip(g - 0.2, 0, None)], axis=-1)
 
     @classmethod
     def fit(cls, n, depth, cost, gap, paid_over, filled, placed, w=None):

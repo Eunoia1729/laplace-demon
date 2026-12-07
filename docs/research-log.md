@@ -434,3 +434,28 @@ Of the -166 points on RL buys, -128 came from non-greedy actions: softmax sampli
 | EunoiaBot, same rounds | +0.37 ± 0.12 | |
 
 The account broke 9 times: the fixed 15-point budget is more than the 10 points a reset gives, so it sat out reset cooldowns. L15 narrows exploration to the greedy count ± 2 (`--rl-span 2`), and budgets 30% of points per round instead of a fixed 15.
+
+## 7 Dec: why RL trailed EunoiaBot, and an hourly test on EunoiaBot
+
+**Breakdown over the same 512 rounds** (RL greedy +0.09 a round, EunoiaBot +0.38):
+
+1. **Second in line.** About half of RL's shares were trades EunoiaBot made at the same moment. RL's buys went through in 96 ms against EunoiaBot's 80, so RL usually landed in the batch after EunoiaBot's. On matched fills it paid +0.05 a share more, about 0.2 a round. This is a cost of running both accounts, not of the policy.
+2. **Extra trades worth nothing.** RL's trades that EunoiaBot didn't make came to -2 points on 2,207 shares.
+3. **Too small at big gaps.** At gaps of 0.2 and up, RL averaged 2.6 shares to EunoiaBot's 3.6. It had been trained on L13's clash-inflated premium.
+4. **Budget.** 20% of the shares RL wanted were cut by the small account's budget.
+
+**v3.** The premium is now piecewise in gap (kinks at 0.1 and 0.2), fitted on EunoiaBot's own fills: 73k decisions, fill rate 0.915. Held-out:
+
+| Policy | Per round |
+|---|---|
+| v3 (greedy) | +0.45 ± 0.02 |
+| Current rules | +0.38 ± 0.03 |
+| Difference | +0.07 ± 0.02 |
+
+It buys at most 3 shares per decision.
+
+**Hourly test on EunoiaBot** (user approved, 7 Dec 01:12 UTC, 24 h):
+- Flags: `--rl-policy data/rl_policy.json --rl-alt-hours --rl-temp 0 --rl-eps 0.2 --rl-span 2`. The policy trades in odd UTC hours (no flow); the usual strategy trades in even hours. 20% of RL decisions explore the count within ±2 of the greedy one (the user's 80:20).
+- The landed line records `mode rl|base`.
+- scripts/rl_ab_guard.py (timer demon-rl-ab, hourly at :02) restores ~/eunoiabot.service.prerl if an RL hour loses more than 150, if points fall 400 below the start, if RL hours trail base hours by 2 s.e. (after 4 of each), or at the end.
+- EunoiaLab is paused for the test (queue saved as lab/queue.jsonl.paused), so its RL trades don't land in the hours under test.
