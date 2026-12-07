@@ -459,3 +459,18 @@ It buys at most 3 shares per decision.
 - The landed line records `mode rl|base`.
 - scripts/rl_ab_guard.py (timer demon-rl-ab, hourly at :02) restores ~/eunoiabot.service.prerl if an RL hour loses more than 150, if points fall 400 below the start, if RL hours trail base hours by 2 s.e. (after 4 of each), or at the end.
 - EunoiaLab is paused for the test (queue saved as lab/queue.jsonl.paused), so its RL trades don't land in the hours under test.
+
+**Hourly test result (7 Dec 01:12-17:02 UTC).** The guard ended it after 8 RL hours and 8 base hours, because RL hours trailed by 32 ± 16 points an hour.
+
+| Hours | Rounds | Per round |
+|---|---|---|
+| Base | 2,166 | +0.72 |
+| RL, all | 2,146 | +0.61 |
+| RL, greedy actions | | +0.55 (19,610 shares, +0.060 a share) |
+| RL, exploration | | +0.06 (7,984 shares, +0.015 a share) |
+
+- Base won 6 of the 8 hourly pairs.
+- RL is much closer than in the lab (+0.09 vs +0.38 there), but still behind.
+- Exploring up to 2 shares above the greedy count made money, so v3's cap of 3 shares a decision is too small.
+- EunoiaBot is back on ~/eunoiabot.service.prerl.
+- EunoiaLab resumed as L16: v3 with 20% exploration within ±3 shares, to learn the larger sizes.
