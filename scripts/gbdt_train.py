@@ -33,10 +33,14 @@ def splits(t, rnd, cuts):
     return np.array([group[r] for r in rnd])
 
 
-def fit(X, won, cal_X, cal_won, prem, margin):
-    m = lgb.LGBMClassifier(**PARAMS).fit(np.vstack([X, rl.mirror(X)]), np.concatenate([won, 1 - won]))
+COST_PARAMS = dict(n_estimators=150, learning_rate=0.06, num_leaves=15, min_child_samples=200, subsample=0.8,
+                   subsample_freq=1, verbose=-1)
+
+
+def export(booster):
+    """LightGBM trees as (feature, threshold, left, right, leaf values) lists; a child < 0 is leaf ~child."""
     trees = []
-    for tr in m.booster_.dump_model()["tree_info"]:
+    for tr in booster.dump_model()["tree_info"]:
         feat, thr, left, right, leaf = [], [], [], [], []
 
         def walk(node):
@@ -57,6 +61,28 @@ def fit(X, won, cal_X, cal_won, prem, margin):
         if root < 0:  # a single-leaf tree: route everything to its leaf
             feat, thr, left, right = [0], [0.0], [root], [root]
         trees.append([feat, thr, left, right, leaf])
+    return trees
+
+
+def fit_costs(fills):
+    """GBDT regressors for the fill share and the price over the quote, from scripts/fills_build.py rows."""
+    z = np.load(fills)
+    F, filled, paid = z["F"], z["filled"], z["paid"]
+    n, cost = F[:, 10], F[:, 2]
+    mf = lgb.LGBMRegressor(**COST_PARAMS).fit(F, filled / n)
+    h = filled > 0
+    mp = lgb.LGBMRegressor(**COST_PARAMS).fit(F[h], paid[h] / filled[h] - cost[h], sample_weight=filled[h])
+    out = {"fill_trees": export(mf.booster_), "prem_trees": export(mp.booster_)}
+    for key, m in (("fill_trees", mf), ("prem_trees", mp)):
+        mine = np.array([rl.GBDTPolicy._sum(out[key], f) for f in F[:200]])
+        assert np.allclose(mine, m.predict(F[:200]), atol=1e-6), f"exported {key} disagree with lightgbm"
+    print(f"cost trees fitted on {len(F)} placed decisions")
+    return out
+
+
+def fit(X, won, cal_X, cal_won, prem, margin):
+    m = lgb.LGBMClassifier(**PARAMS).fit(np.vstack([X, rl.mirror(X)]), np.concatenate([won, 1 - won]))
+    trees = export(m.booster_)
     pol = rl.GBDTPolicy({"trees": trees, "iso_x": [0, 1], "iso_y": [0, 1], "premium": prem.to_dict(),
                          "margin": margin})
     raw = pol.p_left(cal_X)
@@ -80,6 +106,9 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("--margin", type=float, default=0.03)
     ap.add_argument("--eval", action="store_true")
+    ap.add_argument("--fills", help="scripts/fills_build.py output: use GBDT cost models instead of the premium")
+    ap.add_argument("--lab", type=float, default=1.0, help="with --fills: 1 if the policy trades on EunoiaLab")
+    ap.add_argument("--max-spend", type=float, help="with --fills: cap on rl spend in one drop")
     a = ap.parse_args()
     z = np.load(a.npz)
     X, won, rnd, t = z["X"], z["won"], z["rnd"], z["t"]
@@ -100,6 +129,8 @@ def main():
     if a.out:
         g = splits(t, rnd, [0.8])
         _, d = fit(X[g == 0], won[g == 0], X[g == 1], won[g == 1], prem, a.margin)
+        if a.fills:
+            d.update(fit_costs(a.fills), lab=a.lab, max_spend=a.max_spend)
         tmp = Path(a.out + ".tmp")
         tmp.write_text(json.dumps(d))
         tmp.replace(a.out)

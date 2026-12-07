@@ -619,7 +619,7 @@ class LiveTrader:
 
         x = rl.features(belief, p["left"], cl, cr, depth, frame, online, price_before(frame - 6),
                         price_before(frame - 30), prev_b)
-        pi = self.rl_pol.probs(x, max(self.rl_temp, 1e-6))[0]
+        pi = self.rl_pol.probs(x, max(self.rl_temp, 1e-6), spent=self.explore_spent)[0]
         g = int(pi.argmax())
         base = pi if self.rl_temp > 0 else np.eye(rl.N_ACT)[g]
         # Exploration only varies the size: the outcome of either side is known after the round whatever we

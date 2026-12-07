@@ -28,6 +28,26 @@ N_ACT = len(ACTIONS)
 def action(side, k):
     """Index of buying k shares of side (k = 0: hold)."""
     return 0 if not k else (k if side == "left" else KMAX + k)
+COST_FEATURES = ["gap_side", "gap_other", "cost", "depth", "frame", "dprice_1", "dprice_5", "dbelief", "online",
+                 "spread", "n", "spent", "lab"]
+
+
+def cost_features(x, side, n, spent, lab):
+    """Inputs of the GBDT cost models for buying n shares of side, oriented to that side. x: features()
+    (one row or many); spent: points spent on rl buys earlier in this drop; lab: 1 on EunoiaLab."""
+    one = np.ndim(x) == 1
+    x = np.atleast_2d(np.asarray(x, float))
+    sg = 1.0 if side == "left" else -1.0
+    gs, go = (x[:, 2], x[:, 3]) if side == "left" else (x[:, 3], x[:, 2])
+    b = 1 / (1 + np.exp(-x[:, 0]))
+    cost = b - x[:, 2] if side == "left" else 1 - b - x[:, 3]
+    m = len(x)
+    out = np.column_stack([gs, go, cost, x[:, 4], x[:, 5], sg * x[:, 6], sg * x[:, 7], sg * x[:, 8], x[:, 9],
+                           x[:, 10], np.full(m, float(n)), np.broadcast_to(np.asarray(spent, float), (m,)),
+                           np.full(m, float(lab))])
+    return out[0] if one else out
+
+
 FEATURES = ["logit_belief", "logit_price", "gap_left", "gap_right", "depth", "frame", "dprice_1", "dprice_5",
             "dbelief", "online", "spread"]
 
@@ -93,7 +113,7 @@ class Policy:
         H2 = np.tanh(H1 @ p["W2"] + p["b2"])
         return Z, H1, H2, H2 @ p["W3"] + p["b3"]
 
-    def probs(self, X, temp=1.0):
+    def probs(self, X, temp=1.0, spent=0.0):
         logits = self.forward(np.atleast_2d(X))[3] / temp
         logits -= logits.max(axis=1, keepdims=True)
         e = np.exp(logits)
@@ -148,27 +168,36 @@ def returns(X, won_left, prem: Premium):
 class GBDTPolicy:
     """The same choice made from a calibrated win probability instead of a policy network: gradient-boosted
     trees (trained by scripts/gbdt_train.py, stored as plain arrays) give P(left wins), an isotonic map
-    calibrates it, and the action is the one with the highest expected profit under the premium model, less
-    `margin` per share (a buffer against the premium model's optimism). Greedy: probs() is one-hot."""
+    calibrates it, and the action is the one with the highest expected profit less `margin` per share. Costs
+    come from the linear premium model, or, when the file has cost trees, from two GBDT regressors fitted on
+    real fills: the share of placed shares that fill and the price over the quote, both depending on the
+    size, the spend so far this drop and the account (cost_features). Greedy: probs() is one-hot."""
 
     def __init__(self, d: dict):
         self.trees = [tuple(tr) for tr in d["trees"]]  # (feature, threshold, left, right, leaf values)
         self.iso_x, self.iso_y = np.asarray(d["iso_x"], float), np.asarray(d["iso_y"], float)
         self.prem, self.margin = Premium(**d["premium"]), float(d.get("margin", 0.0))
+        self.fill_trees = [tuple(tr) for tr in d.get("fill_trees", [])]
+        self.prem_trees = [tuple(tr) for tr in d.get("prem_trees", [])]
+        self.lab, self.max_spend = float(d.get("lab", 1.0)), d.get("max_spend")
         self.sizes = np.array([k for _, k in ACTIONS], float)
 
     @classmethod
     def load(cls, path):
         return cls(json.loads(Path(path).read_text()))
 
-    def _raw(self, x):
+    @staticmethod
+    def _sum(trees, x):
         s = 0.0
-        for feat, thr, left, right, leaf in self.trees:
+        for feat, thr, left, right, leaf in trees:
             i = 0
             while i >= 0:
                 i = left[i] if x[feat[i]] <= thr[i] else right[i]
             s += leaf[~i]
-        return 1 / (1 + math.exp(-s))
+        return s
+
+    def _raw(self, x):
+        return 1 / (1 + math.exp(-self._sum(self.trees, x)))
 
     def p_left(self, X):
         """Calibrated P(left wins) for each row, symmetrised over the left/right mirror."""
@@ -177,10 +206,31 @@ class GBDTPolicy:
         raw = np.array([0.5 * (self._raw(a) + 1 - self._raw(m)) for a, m in zip(X, M)])
         return np.interp(raw, self.iso_x, self.iso_y)
 
-    def probs(self, X, temp=1.0):
+    def expected(self, x, p, spent=0.0):
+        """Expected profit of every action for one row with the cost trees."""
+        E = np.zeros(N_ACT)
+        for side in ("left", "right"):
+            w = p if side == "left" else 1 - p
+            for k in range(1, KMAX + 1):
+                f = cost_features(x, side, k, spent, self.lab)
+                if k == 1 and w - f[2] < -0.05:
+                    E[action(side, 1):action(side, KMAX) + 1] = -1.0
+                    break
+                if self.max_spend is not None and spent + k * f[2] > self.max_spend:
+                    E[action(side, k):action(side, KMAX) + 1] = -1.0
+                    break
+                fill = min(1.0, max(0.0, self._sum(self.fill_trees, f)))
+                E[action(side, k)] = k * fill * (w - f[2] - self._sum(self.prem_trees, f))
+        return E
+
+    def probs(self, X, temp=1.0, spent=0.0):
         X = np.atleast_2d(X)
-        E = returns(X, self.p_left(X), self.prem) - self.margin * self.sizes
-        return np.eye(N_ACT)[E.argmax(axis=1)]
+        p = self.p_left(X)
+        if self.fill_trees:
+            E = np.stack([self.expected(x, pi, spent) for x, pi in zip(X, p)])
+        else:
+            E = returns(X, p, self.prem)
+        return np.eye(N_ACT)[(E - self.margin * self.sizes).argmax(axis=1)]
 
 
 def load_policy(path):
