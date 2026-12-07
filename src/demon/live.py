@@ -163,7 +163,7 @@ class LiveTrader:
                  explore_wide=False, forecast="ensemble", react_price=False, explore_boost_gap=None, explore_boost_kmin=5, explore_cheap_eps=None,
                  flow_gap=None, flow_prob=1.0, flow_split=0.5, flow_spend_fraction=0.08, flow_max=(1,), flow_shrink=0.5,
                  flow_table=False, flow_eps=0.0, flow_kmax=10, flow_rate=None, belief_all_prob=0.0,
-                 rl_policy=None, rl_eps=0.1, rl_temp=1.0):
+                 rl_policy=None, rl_eps=0.1, rl_temp=1.0, rl_span=2):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -280,7 +280,7 @@ class LiveTrader:
         # With probability rl_eps the action is uniform instead (exploration); each decision logs its features,
         # action and probability, which scripts/rl_train.py learns from. The file is reloaded when it changes.
         self.rl_file, self.rl_mtime, self.rl_pol = rl_policy, None, None
-        self.rl_eps, self.rl_temp = rl_eps, rl_temp
+        self.rl_eps, self.rl_temp, self.rl_span = rl_eps, rl_temp, rl_span
         self._load_rl()
         self.tracker = Tracker()
         self._reset_round()
@@ -619,10 +619,12 @@ class LiveTrader:
         base = pi if self.rl_temp > 0 else np.eye(rl.N_ACT)[g]
         # Exploration only varies the size: the outcome of either side is known after the round whatever we
         # did, so the side needs none; fills of other sizes are what the learner can't see otherwise. With
-        # probability rl_eps: the greedy side (the physics-favoured one when the policy holds), 0..KMAX shares.
-        es = rl.ACTIONS[g][0] or ("left" if x[2] >= x[3] else "right")
+        # probability rl_eps: the greedy side (the physics-favoured one when the policy holds) and a count
+        # within rl_span of the greedy one (uniform 0..KMAX cost 0.06 a share live, on a 10-point account).
+        es, kg = rl.ACTIONS[g][0] or ("left" if x[2] >= x[3] else "right"), rl.ACTIONS[g][1]
+        ks = range(max(0, kg - self.rl_span), min(rl.KMAX, kg + self.rl_span) + 1)
         local = np.zeros(rl.N_ACT)
-        local[[rl.action(es, k) for k in range(rl.KMAX + 1)]] = 1 / (rl.KMAX + 1)
+        local[[rl.action(es, k) for k in ks]] = 1 / len(ks)
         mix = (1 - self.rl_eps) * base + self.rl_eps * local
         u, a = self.rng.random(), 0
         while a < rl.N_ACT - 1 and u >= mix[a]:

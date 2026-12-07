@@ -424,3 +424,13 @@ Of the -166 points on RL buys, -128 came from non-greedy actions: softmax sampli
 - That premium is pessimistic for a bot trading alone: under it the rules score +0.06, while EunoiaBot really makes about +0.5.
 - Live it always takes the best action. Exploration (5%) varies only the share count on the chosen side, since the side's outcome is known after the round anyway.
 - The VM retrain now adds the newest 120k historical rows (lab/rl/hist.npz) to the lab's own. First run: 23 s CPU, kept v2 (new minus current -0.05 ± 0.03).
+
+**L14 (RL v2), 1.5 h, 416 rounds.**
+
+| | Per round | Detail |
+|---|---|---|
+| Greedy actions | +0.074 ± 0.067 | +31 points on 3,379 shares, +0.009 a share |
+| Exploration | -0.110 | -46 points on 748 shares |
+| EunoiaBot, same rounds | +0.37 ± 0.12 | |
+
+The account broke 9 times: the fixed 15-point budget is more than the 10 points a reset gives, so it sat out reset cooldowns. L15 narrows exploration to the greedy count ± 2 (`--rl-span 2`), and budgets 30% of points per round instead of a fixed 15.
