@@ -143,3 +143,47 @@ def returns(X, won_left, prem: Premium):
         pr = Premium.design(n, depth, cost, gap) @ prem.beta
         R[:, a] = prem.fill * n * (won - cost - pr)
     return R
+
+
+class GBDTPolicy:
+    """The same choice made from a calibrated win probability instead of a policy network: gradient-boosted
+    trees (trained by scripts/gbdt_train.py, stored as plain arrays) give P(left wins), an isotonic map
+    calibrates it, and the action is the one with the highest expected profit under the premium model, less
+    `margin` per share (a buffer against the premium model's optimism). Greedy: probs() is one-hot."""
+
+    def __init__(self, d: dict):
+        self.trees = [tuple(tr) for tr in d["trees"]]  # (feature, threshold, left, right, leaf values)
+        self.iso_x, self.iso_y = np.asarray(d["iso_x"], float), np.asarray(d["iso_y"], float)
+        self.prem, self.margin = Premium(**d["premium"]), float(d.get("margin", 0.0))
+        self.sizes = np.array([k for _, k in ACTIONS], float)
+
+    @classmethod
+    def load(cls, path):
+        return cls(json.loads(Path(path).read_text()))
+
+    def _raw(self, x):
+        s = 0.0
+        for feat, thr, left, right, leaf in self.trees:
+            i = 0
+            while i >= 0:
+                i = left[i] if x[feat[i]] <= thr[i] else right[i]
+            s += leaf[~i]
+        return 1 / (1 + math.exp(-s))
+
+    def p_left(self, X):
+        """Calibrated P(left wins) for each row, symmetrised over the left/right mirror."""
+        X = np.atleast_2d(X)
+        M = mirror(X)
+        raw = np.array([0.5 * (self._raw(a) + 1 - self._raw(m)) for a, m in zip(X, M)])
+        return np.interp(raw, self.iso_x, self.iso_y)
+
+    def probs(self, X, temp=1.0):
+        X = np.atleast_2d(X)
+        E = returns(X, self.p_left(X), self.prem) - self.margin * self.sizes
+        return np.eye(N_ACT)[E.argmax(axis=1)]
+
+
+def load_policy(path):
+    """A Policy or a GBDTPolicy, by what the file holds."""
+    d = json.loads(Path(path).read_text())
+    return GBDTPolicy(d) if "trees" in d else Policy(d["params"])

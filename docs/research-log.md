@@ -474,3 +474,45 @@ It buys at most 3 shares per decision.
 - Exploring up to 2 shares above the greedy count made money, so v3's cap of 3 shares a decision is too small.
 - EunoiaBot is back on ~/eunoiabot.service.prerl.
 - EunoiaLab resumed as L16: v3 with 20% exploration within ±3 shares, to learn the larger sizes.
+
+**Breakdown of the hourly test by trade type.** In base hours the rule buys made +1,403 on 19,512 shares (+0.072/share) and flow trades +155 (+0.06/round). RL hours had flow switched off, so like for like it was rules +0.65/round against RL greedy +0.55. RL bought 41% more shares at +0.047/share: it decides each batch on its own and keeps buying as its own buys move the price.
+
+## 8 Dec: calibrated GBDT, log-odds pooling, and correcting the replay
+
+**GBDT win model.** LightGBM on the 11 RL features predicts P(left wins), trained on mirrored rows and symmetrised, with isotonic calibration on the next 20% of rounds. The policy takes the action with the highest expected profit under the premium model, less 0.03 a share (`demon.rl.GBDTPolicy`, trained by scripts/gbdt_train.py, stored as plain arrays so the VM needs no new packages; 0.8 ms a decision). On the newest 20% of EunoiaBot's rounds (3,698):
+
+| model | log-loss | EV policy, per round | shares a round |
+|---|---|---|---|
+| belief alone | 0.5121 | −0.185 | 14.7 |
+| logistic on the features | 0.4873 | +0.490 | 7.7 |
+| GBDT + isotonic | 0.4844 | **+0.574 ± 0.030** | 6.9 |
+| network policy (v3 recipe) | | +0.451 ± 0.024 | |
+| rules (forecast + table) | | +0.375 ± 0.033 | |
+
+The gain over the belief is largest deep in the drop (log-loss 0.4085 → 0.3756 past depth 0.75). EunoiaLab runs it as L17 with the usual 20% size exploration.
+
+**Log-odds pooling** of the GBDT, the price and the belief (logistic weights on the logits, fitted on the calibration split, optionally by depth) gives the GBDT a weight of 0.92–0.94 and the price 0.04: log-loss 0.4841, but EV policy +0.56, no better. The trees already blend the two. Pooling price and belief alone: 0.4922, +0.29.
+
+**Arbitrage check.** Over 266,424 logged moments, the two quotes never summed below 1 (min exactly 1, median 1.03). In LMSR a pair of left and right shares costs exactly 1, so there is no pure arbitrage. Buying the other side after a favourable move only cuts variance; it adds points only when that side is itself underpriced, which the policy already scores.
+
+**Correcting the replay with GBDT.** 32,158 real RL decisions with fills (EunoiaBot's test and EunoiaLab, 54,899 shares). Two GBDT regressors (fill share and price over the quote) on side-oriented features plus shares placed, spend so far this drop and account. On the newest 30%, per placed share:
+
+| slice | real | old replay | linear refit | GBDT-corrected |
+|---|---|---|---|---|
+| all | +0.019 | +0.022 | +0.023 | +0.020 |
+| EunoiaBot | +0.043 | +0.028 | +0.027 | +0.044 |
+| EunoiaLab | −0.001 | +0.018 | +0.020 | +0.001 |
+| gap ≥ 0.2 | +0.045 | +0.068 | +0.054 | +0.048 |
+| greedy only | +0.031 | +0.043 | +0.037 | +0.033 |
+
+Squared error per decision falls from 0.038 to 0.027. The linear model can't see that EunoiaLab, trading against EunoiaBot, pays more, and it overstates big-gap buys.
+
+Scoring the policies sequentially through each drop with the corrected costs (newest 20% of rounds):
+
+| policy | as EunoiaBot | as EunoiaLab | shares a round |
+|---|---|---|---|
+| rules | +0.51 ± 0.03 | +0.01 ± 0.04 | 8.2 |
+| network (v3 recipe) | +0.54 ± 0.03 | +0.10 ± 0.03 | 11.0 |
+| GBDT EV, linear premium (L17) | **+0.81 ± 0.04** | **+0.26 ± 0.03** | 6.9 |
+
+The GBDT keeps its lead under the corrected costs. Using the corrected cost models inside the policy fails, though. Unconstrained, it buys 40–87 shares a round, far outside the data; it exploits the trees' flat extrapolation. Held to the observed range (≤ 6 points a drop, ≤ 5 shares a batch), it makes +0.17 to +0.50, worse than L17, because argmax over noisy cost predictions picks the noise. The correction is a better scorer, not a better policy input. The corrected replay still puts the network slightly above the rules, while live it was the other way round, so it isn't fully unbiased; L17's margin of +0.3 over the rules is larger than that error.

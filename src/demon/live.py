@@ -316,7 +316,7 @@ class LiveTrader:
             mtime = Path(self.rl_file).stat().st_mtime
             if mtime == self.rl_mtime:
                 return
-            self.rl_pol = rl.Policy.load(self.rl_file)
+            self.rl_pol = rl.load_policy(self.rl_file)
             self.rl_mtime = mtime
             log.info("rl policy loaded from %s", self.rl_file)
         except (OSError, ValueError, KeyError) as e:
