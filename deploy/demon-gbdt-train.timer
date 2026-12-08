@@ -1,0 +1,9 @@
+[Unit]
+Description=Run demon-gbdt-train every 3 hours
+
+[Timer]
+OnCalendar=*-*-* 00/3:20:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=Retrain EunoiaLab's GBDT policy on fresh rounds (scripts/gbdt_retrain.py)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/eunoia-mac/laplace-demon
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+ExecStart=/bin/sh -c '.venv/bin/python scripts/gbdt_retrain.py --lab lab --also data:eunoiabot --extra lab/rl/hist.npz --extra-rows 60000 --half-life 72 --margin 0.02 --costs --out lab/gbdt_cost_policy.json >> lab/rl/gbdt_train.log 2>&1'
+Nice=19
+CPUQuota=50%
+MemoryMax=400M

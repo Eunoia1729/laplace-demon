@@ -20,20 +20,22 @@ from demon import rl
 
 
 def account(dec, buys, landed, lab):
+    """dec, buys, landed: iterables of lines (str or bytes) of the decision log, buy log and landed lines."""
+    dec, buys, landed = ((x.decode() if isinstance(x, bytes) else x for x in it) for it in (dec, buys, landed))
     land = []
-    for line in open(landed):
+    for line in landed:
         m = re.match(r"([\d.]+) .*landed (\w+):", line)
         if m:
             land.append((float(m.group(1)), m.group(2)))
     lt = [x[0] for x in land]
     fills = collections.defaultdict(list)
-    for line in open(buys):
+    for line in buys:
         if '"rl"' in line:
             b = json.loads(line)
             if b.get("kind") == "rl" and b.get("ok"):
                 fills[(b["frame"], b["side"])].append(b)
     rows = []
-    for line in open(dec):
+    for line in dec:
         if '"rl"' not in line:
             continue
         d = json.loads(line)
@@ -59,7 +61,7 @@ def main():
     rows = []
     for spec in a.acct:
         _, dec, buys, landed, lab = spec.split(":")
-        rows += account(dec, buys, landed, float(lab))
+        rows += account(open(dec), open(buys), open(landed), float(lab))
     A = np.array(rows)
     A = A[np.argsort(A[:, -5])]
     k = len(rl.COST_FEATURES)
