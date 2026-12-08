@@ -75,6 +75,12 @@ def cost_trees(specs, hours, half_life, lab_flag, trees=150):
     return {"fill_trees": fill, "prem_trees": prem, "lab": lab_flag}
 
 
+def win_only(d):
+    """The policy without its cost trees: win models are compared on the linear premium (fast, and the same
+    yardstick for both)."""
+    return rl.GBDTPolicy({k: v for k, v in d.items() if k not in ("fill_trees", "prem_trees")})
+
+
 def value(pol, X, won, rnd, prem):
     R = rl.returns(X, won, prem)
     a = pol.probs(X).argmax(1)
@@ -136,7 +142,7 @@ def main():
     cur, cur_d = None, None
     if Path(a.out).exists():
         cur_d = json.loads(Path(a.out).read_text())
-        cur = rl.GBDTPolicy(cur_d) if "trees" in cur_d else None
+        cur = win_only(cur_d) if "trees" in cur_d else None
     costs = cost_trees(cost_specs, a.hours, a.half_life, 1.0) if a.costs else None
     if costs is not None:
         costs["max_spend"] = a.max_spend
