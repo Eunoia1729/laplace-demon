@@ -68,6 +68,11 @@ def lines_since(path, since):
             yield line
 
 
+
+def _paid(b):
+    """A fill's cost: the reply's own figure when logged (since 18 Dec), else the old price field."""
+    return b["paid"] if b.get("paid") is not None else (b.get("price") or 0.0)
+
 def load(decisions, buys, journal, since, budget=DEFAULT_BUDGET):
     lands = []
     for line in open(journal):
@@ -98,7 +103,7 @@ def load(decisions, buys, journal, since, budget=DEFAULT_BUDGET):
         won = float(lands[i][1] == d["side"])
         room = d.get("budget", budget) - (d["spent"] - d["placed"] * cost)
         rows.append(dict(t=d["t"], k=d["k"], prob=d["prob"], won=won, placed=d["placed"], got=len(got),
-                         paid=sum(b["price"] for b in got), pnl=len(got) * won - sum(b["price"] for b in got),
+                         paid=sum(_paid(b) for b in got), pnl=len(got) * won - sum(_paid(b) for b in got),
                          capn=int(max(0.0, room) // cost) if cost > 0 else 0,
                          depth=d["depth"], gap=d["gap"], cost=cost, frame=d["frame"], rnd=i, land_t=lands[i][0],
                          support=d.get("support", True), src=d.get("src", "game"), policy_k=d.get("policy_k"), tw=1.0))

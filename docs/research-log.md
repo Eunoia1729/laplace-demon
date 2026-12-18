@@ -554,3 +554,18 @@ The forecasts are still good; what loses is buying against a stale quote. By for
 **Probe chains (L19b).** Send one share; read its real cost from the reply; send the next only while the forecast beats the next share's cost (the LMSR step from the paid price) by `--probe-margin`, up to `--probe-max` a decision; a newer decision ends the chain. Offline on the same fills, the same decisions with continuation at margin 0 made +245 points against +35. With `--probe-fade`, when the probe shows the crowd pushed its side past the forecast and the other side now beats the forecast by that much, the chain switches sides once (the first share after a probe, other-side edge ≥ 0.10: +0.028/share; ≥ 0.15: +0.053). EunoiaLab runs it from 18 Dec 18:10 UTC with EunoiaBot's table, `--explore-spend 4 --probe-margin 0.03 --probe-max 10 --probe-fade 0.1 --switch-interval 0.0005`.
 
 A LightGBM model of P(left) from the newest rounded positions (14 features, 12M simulated frames from 300k drops) is far worse than the particle filter on real broadcasts: Brier 0.135 against 0.104 (the broadcast price 0.108). The path is too chaotic to compress into a fast model of the state; a fast belief has to come from the filter's own particles.
+
+## 18 Dec, 21:34 UTC: probe chains promoted to EunoiaBot
+
+- L19b on EunoiaLab over 90 minutes before promotion: 140.8 → 223.7 points (+83, no resets). EunoiaBot on the old settings went 38031 → 38003 over the same span.
+- EunoiaBot's unit gained `--probe-margin 0.03 --probe-max 10 --probe-fade 0.1 --switch-interval 0.0005`. Base 38004.63. The old unit is at /etc/systemd/system/eunoiabot.service.pre-probe. A guard (/usr/local/bin/probe_guard.sh, timers probe-guard-1h and probe-guard-3h) restores it if the service is down or points are more than 30 below base.
+- Turned off demon-retrain, demon-gbdt-train and demon-rl-ab. The RL test ended long ago and the GBDT cost policy is unused. The size-table relearn would now score cells on probe shares only, because chain and fade fills are logged under their own kinds, so it could zero out the cells that start chains. It needs rework before it comes back.
+- Fixes:
+  - Explore, chain and fade buys now count toward the round's buys and spend. They used to log "bought 0", and the zero count reset `round_start_points` on every account update.
+  - fills_build.py and learn_policy.py use the logged `paid` when the reply has no price.
+- EunoiaLab queue, one change each from L19b, 300 rounds apiece:
+  - L20a: margin 0;
+  - L20b: probe-max 20;
+  - L20c: explore-min-gap 0.02;
+  - L20d: probe-fade 0.05;
+  - then L19c, the control.

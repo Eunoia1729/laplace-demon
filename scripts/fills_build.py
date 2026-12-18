@@ -48,7 +48,7 @@ def account(dec, buys, landed, lab):
         cost = d["cost_left"] if s == "left" else d["cost_right"]
         got = [b for b in fills[(d["frame"], s)] if 0 <= b["t"] - d["t"] < 3][:n]
         f = rl.cost_features(np.array(d["x"]), s, n, d["spent"] - n * cost, lab)
-        rows.append(list(f) + [d["t"], float(land[i][1] == s), len(got), sum(b["price"] for b in got),
+        rows.append(list(f) + [d["t"], float(land[i][1] == s), len(got), sum(b["paid"] if b.get("paid") is not None else (b.get("price") or 0.0) for b in got),
                                float(d["a"] == d["greedy"])])
     return rows
 

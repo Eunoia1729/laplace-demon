@@ -514,6 +514,8 @@ class LiveTrader:
             return
         self.explore_spent += cost
         self.explore_held[ch["side"]] += 1
+        self.round_buys += 1
+        self.spent += cost
         self.orders.put((ch["side"], ch["frame"], round(cost, 2), kind, dict(ch, n=ch["n"] + 1)))
 
     # ------------------------------------------------------------------ stream handling
@@ -694,6 +696,8 @@ class LiveTrader:
                                          "held": dict(self.explore_held), "spent": round(self.explore_spent, 3),
                                          "budget": round(budget, 2), "src": self._src}) + "\n")
         self.explore_held[side] += n
+        self.round_buys += n
+        self.spent += n * cost
 
     def _rl(self, belief, p, c, y, frame, online, t):
         prev_b, self.rl_prev_b = self.rl_prev_b, belief
