@@ -15,8 +15,10 @@ from __future__ import annotations
 import collections
 import json
 import logging
+import math
 import queue
 import random
+import sys
 import threading
 import time
 import uuid
@@ -140,6 +142,39 @@ class Tracker:
         return fast.p_left(self.s[pick])
 
 
+SOFTNESS = 7  # the server's PRICE_SOFTNESS
+
+
+def _lmsr_cost(net):
+    """What the next share of a side costs when that side is net shares ahead (the server's costs_for_net)."""
+    p = 1 / (1 + math.exp(-max(-700.0, min(700.0, net / SOFTNESS))))
+    return SOFTNESS * math.log(1 - p + p * math.exp(1 / SOFTNESS))
+
+
+def next_cost(paid):
+    """The cost of one more share of a side, just after one of its shares cost `paid`.
+
+    Since 16 Dec the server sends no price between broadcasts, and fills cost whatever the fastest bots left
+    the price at. A share's own cost is the one exact reading of the market we get, so invert it to the net
+    position it was bought at and step one share on."""
+    if paid >= 1.0:
+        return 1.0
+    e = math.exp(1 / SOFTNESS)
+    p = (math.exp(max(paid, 0.005) / SOFTNESS) - 1) / (e - 1)
+    p = min(max(p, 1e-6), 1 - 1e-6)
+    return min(1.0, max(0.01, _lmsr_cost(SOFTNESS * math.log(p / (1 - p)) + 1)))
+
+
+def other_cost(paid):
+    """The cost of a share of the other side, just after one share of this side cost `paid`."""
+    if paid >= 1.0:
+        return 0.01
+    e = math.exp(1 / SOFTNESS)
+    p = (math.exp(max(paid, 0.005) / SOFTNESS) - 1) / (e - 1)
+    p = min(max(p, 1e-6), 1 - 1e-6)
+    return min(1.0, max(0.01, _lmsr_cost(-(SOFTNESS * math.log(p / (1 - p)) + 1))))
+
+
 def trader_id(data_dir: Path) -> str:
     path = Path(data_dir) / "trader_id"
     if path.exists():
@@ -163,7 +198,8 @@ class LiveTrader:
                  explore_wide=False, forecast="ensemble", react_price=False, explore_boost_gap=None, explore_boost_kmin=5, explore_cheap_eps=None,
                  flow_gap=None, flow_prob=1.0, flow_split=0.5, flow_spend_fraction=0.08, flow_max=(1,), flow_shrink=0.5,
                  flow_table=False, flow_eps=0.0, flow_kmax=10, flow_rate=None, belief_all_prob=0.0,
-                 rl_policy=None, rl_eps=0.1, rl_temp=1.0, rl_span=2, rl_alt_hours=False):
+                 rl_policy=None, rl_eps=0.1, rl_temp=1.0, rl_span=2, rl_alt_hours=False,
+                 probe_margin=None, probe_max=10, switch_interval=None, probe_fade=None):
         self.agent, self.data, self.name, self.url = agent, Path(data_dir), name, base_url
         self.dry, self.max_rounds, self.min_points = dry_run, max_rounds, min_points
         self.max_spend, self.max_rate, self.spend_fraction = max_spend_per_round, max_buys_per_second, spend_fraction
@@ -283,6 +319,17 @@ class LiveTrader:
         self.rl_eps, self.rl_temp, self.rl_span = rl_eps, rl_temp, rl_span
         # A/B by the hour: the policy trades in odd UTC hours, the other strategies (table, flow) in even ones.
         self.rl_alt = rl_alt_hours
+        # Probe chains (table/explore buys): send one share, read what it really cost from the reply, and send
+        # the next only while the forecast still beats the next share's cost by probe_margin, up to probe_max
+        # shares a decision. Fills now cost what the fastest bots left the price at, not the broadcast's quote.
+        self.probe_margin, self.probe_max = probe_margin, probe_max
+        # Fade: when the probe shows the fast bots pushed its side past our forecast, so that the other side
+        # now beats the forecast by probe_fade, switch the chain to the other side (18 Dec fills: +0.03/share
+        # at 0.10, +0.05 at 0.15).
+        self.probe_fade = probe_fade
+        self.chain_gen, self.round_no = 0, 0
+        self.spent_at: dict = {}  # shares held this round -> the round's "spent" after that share, from buy replies
+        self.switch_interval = switch_interval
         self._load_rl()
         self.tracker = Tracker()
         self._reset_round()
@@ -325,6 +372,9 @@ class LiveTrader:
             log.warning("rl policy not reloaded: %s", e)
 
     def _reset_round(self):
+        self.round_no = getattr(self, "round_no", 0) + 1
+        self.chain_gen = getattr(self, "chain_gen", 0) + 1
+        self.spent_at = {0: 0.0}
         self._load_policy()
         self._load_rl()
         self.rl_prices: list = []  # (frame, price_left) this drop, from game and price events
@@ -394,9 +444,10 @@ class LiveTrader:
                         pass
                     last_used = time.monotonic()
                 try:
-                    side, frame, quoted, kind = self.orders.get(timeout=0.5)
+                    side, frame, quoted, kind, *rest = self.orders.get(timeout=0.5)
                 except queue.Empty:
                     continue
+                chain = rest[0] if rest else None
                 last_used = time.monotonic()
                 with self.rate_lock:  # all senders together stay under the per-player limit
                     now = time.monotonic()
@@ -419,13 +470,51 @@ class LiveTrader:
                     r, body = None, {"error": repr(exc)}
                 rtt = (time.monotonic() - t0) * 1000
                 ok = r is not None and r.status_code == 200
+                paid = None
                 if ok:
                     self.me = body
+                    paid = self._paid(body)
                 self.buys_log.write(json.dumps({"t": time.time(), "kind": kind, "side": side, "frame": frame, "quoted": quoted,
                                                 "ok": ok, "rtt_ms": round(rtt, 1),
-                                                "price": body.get("price") if ok else None,
+                                                "price": body.get("price") if ok else None, "paid": paid,
                                                 "error": None if ok else body.get("error"),
-                                                "points": self.me.get("points")}) + "\n")
+                                                "points": self.me.get("points"),
+                                                **({"chain": chain["n"]} if chain else {})}) + "\n")
+                if ok and chain is not None:
+                    self._chain_next(chain, paid, quoted)
+
+    def _paid(self, body):
+        """What this buy cost: the reply's round total spent, less the total after the share before it (the
+        replies of buys sent together can come back in any order, so key them by the shares held)."""
+        try:
+            n = int(sum((body.get("shares") or {}).values()))
+            spent = float(body["spent"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        self.spent_at[n] = spent
+        before = self.spent_at.get(n - 1)
+        return round(spent - before, 2) if before is not None else None
+
+    def _chain_next(self, ch, paid, quoted):
+        if ch["round"] != self.round_no:
+            return
+        if paid is not None:
+            self.explore_spent += paid - quoted  # the decision counted the quote
+        if paid is None or ch["gen"] != self.chain_gen or ch["n"] >= self.probe_max or not self.betting_open:
+            return
+        cost = next_cost(paid)
+        kind = "chain"
+        if ch["pb"] - cost < self.probe_margin:
+            if self.probe_fade is None or ch.get("faded") or (1 - ch["pb"]) - other_cost(paid) < self.probe_fade:
+                return
+            other = "right" if ch["side"] == "left" else "left"
+            cost, kind = other_cost(paid), "fade"
+            ch = dict(ch, side=other, pb=1 - ch["pb"], faded=True)
+        if self.me.get("points", 0.0) - cost < self.min_points or self.explore_spent + cost > ch["budget"]:
+            return
+        self.explore_spent += cost
+        self.explore_held[ch["side"]] += 1
+        self.orders.put((ch["side"], ch["frame"], round(cost, 2), kind, dict(ch, n=ch["n"] + 1)))
 
     # ------------------------------------------------------------------ stream handling
 
@@ -583,14 +672,20 @@ class LiveTrader:
             prob = self.explore_prob / self.explore_max if k else 1 - self.explore_prob
         points, n = self.me.get("points", 0.0), 0
         budget = self.explore_budget(points)
-        for _ in range(k):
+        chain = None
+        if self.probe_margin is not None:
+            self.chain_gen += 1  # a fresher decision supersedes any chain still running
+            if k > 0:
+                chain = {"gen": self.chain_gen, "round": self.round_no, "side": side, "frame": frame, "n": 1,
+                         "pb": pb if side == "left" else 1 - pb, "budget": budget}
+        for _ in range(1 if chain else k):
             if points - cost < self.min_points or self.explore_spent + cost > budget:
                 break
             points -= cost
             self.explore_spent += cost
             n += 1
             if not self.dry:
-                self.orders.put((side, frame, cost, "explore"))
+                self.orders.put((side, frame, cost, "explore", chain) if chain else (side, frame, cost, "explore"))
         self.decisions.write(json.dumps({"t": t, "kind": "explore", "frame": frame, "frontier": frontier,
                                          "x": round(x, 2), "y": round(y, 2), "depth": round(depth, 4),
                                          "belief": round(belief, 4), "forecast": round(pb, 4), "price_left": p["left"],
@@ -842,6 +937,10 @@ class LiveTrader:
             self.stop.set()
 
     def run(self):
+        if self.switch_interval:
+            # Let a sender thread take the GIL within this long of an order being queued (Python's default
+            # is 5 ms, while the main thread runs the tracker).
+            sys.setswitchinterval(self.switch_interval)
         # One sender per share a decision can place, so they all go out at once (see _sender).
         senders = [threading.Thread(target=self._sender, daemon=True)
                    for _ in range(max(1, self.size, self.fade_size, self.big_size or 0, self.mid_size or 0,
